@@ -452,16 +452,6 @@ def test_quarantine_during_a_later_scan_does_not_spoil_the_log(window, samples):
     assert len(window.found) == 1 and window.engine.settings["last_scan"]["threats"] == 1
 
 
-def test_switching_updates_off_drops_a_ready_one(window, monkeypatch, tmp_path):
-    dropped = []
-    monkeypatch.setattr(ui.updater, "own_exe", lambda: tmp_path / "ClearScan.exe")
-    monkeypatch.setattr(ui.updater, "discard", dropped.append)
-    window.update_ready = object()
-    window.home.new_version.show()
-    window.settings_page._app_updates_toggled(False)
-    assert window.update_ready is None and dropped and window.home.new_version.isHidden()
-
-
 def test_result_that_arrives_after_closing_is_dropped(window):
     late, go = [], threading.Event()
     ui.in_background(window, lambda: go.wait(5), lambda *a: late.append(a), online=True)

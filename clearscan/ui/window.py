@@ -7,7 +7,6 @@ import gc
 import os
 import subprocess
 import sys
-import threading
 import traceback
 from collections.abc import Callable
 from datetime import datetime
@@ -40,13 +39,14 @@ from ..drives import Drive
 from ..hashdb import FeedError
 from ..history import History
 from ..scanner import Progress, ScanJob, Threat
-from ..updater import Update, UpdateError
+from ..updater import UpdateError
 from ..watcher import FolderWatcher
 from . import theme
 from .drives import DrivesPage, FoundOnDrive, root_of
 from .floating import ScanPanel
 from .settings import SettingsPage
 from .single import SingleInstance
+from .update import AppUpdates
 from .widgets import (
     Card,
     CheckTable,
@@ -107,7 +107,9 @@ class HomePage(Page):
         content = self.scrolling()
         self.new_version = Card()
         self.new_version_text = label(wrap=True)
-        offer = row(self.new_version_text, button("Restart now", window.restart_updated, "primary"))
+        self._update_action: Callable[[], object] = lambda: None
+        self.new_version_go = button("", lambda: self._update_action(), "primary")
+        offer = row(self.new_version_text, self.new_version_go)
         offer.setStretch(0, 1)
         self.new_version.body.addLayout(offer)
         self.new_version.hide()
@@ -216,12 +218,14 @@ class HomePage(Page):
             "on for protection in between. Settings has more options."
         )
 
-    def show_update(self, update: Update) -> None:
-        notes = f" {update.notes}" if update.notes else ""
-        self.new_version_text.setText(
-            f"ClearScan {update.version} is ready and will be installed when you quit it.{notes}"
-        )
+    def show_update(self, text: str, action: str, on_click: Callable[[], object]) -> None:
+        self.update_text(text)
+        self.new_version_go.setText(action)
+        self._update_action = on_click
         self.new_version.show()
+
+    def update_text(self, text: str) -> None:
+        self.new_version_text.setText(text)
 
 
 # ---------------------------------------------------------------- scanning
@@ -794,12 +798,10 @@ class MainWindow(QMainWindow):
         theme.use(engine.settings.get("appearance"))
         self.watcher: FolderWatcher | None = None
         self._arrivals: list[Threat] = []
-        self.update_ready: Update | None = None  # downloaded, installed when ClearScan closes
-        self.restart_exe: Path | None = None
-        self._checking = False
+        self.restart_exe: Path | None = None  # set to start again after closing
+        self.restart_args: list[str] = []
         self._queued: list[str] = []  # files and folders handed over by later starts
         self._new: list[Threat] = []  # found by the running scan; self.found can hold older ones
-        self._stop_download = threading.Event()
         self._quiet = False  # the weekly scan runs without a window
         self._leaving = False
         self.told_of_problem = False
@@ -809,7 +811,7 @@ class MainWindow(QMainWindow):
         self.scanning_drive: Drive | None = None  # set while an external drive is scanned
         self._taken_out: list[Drive] = []  # during the running scan
         self._set_aside: list[Threat] = []  # known threats that the running scan checks again
-        self._resident = False  # opened by the user or with Windows, not just for a weekly scan
+        self.resident = False  # opened by the user or with Windows, not just for a weekly scan
         self.found: list[Threat] = []
         self.setWindowTitle(APP_NAME)
         room = QApplication.primaryScreen().availableGeometry().height() - 40  # the title bar
@@ -827,6 +829,7 @@ class MainWindow(QMainWindow):
         self.exclusions = ExclusionsPage(self)
         self.updates = UpdatesPage(self)
         self.history = HistoryPage(self)
+        self.app_updates = AppUpdates(self)
         self.settings_page = SettingsPage(self)
 
         self.pages = QStackedWidget()
@@ -896,7 +899,7 @@ class MainWindow(QMainWindow):
         self.hourly = QTimer(self)
         self.hourly.setInterval(60 * 60 * 1000)
         self.hourly.timeout.connect(self.update_if_due)
-        self.hourly.timeout.connect(self.check_app_update)
+        self.hourly.timeout.connect(lambda: self.app_updates.check())
         self.hourly.start()
         self.collect = QTimer(self)
         self.collect.setSingleShot(True)
@@ -1007,76 +1010,28 @@ class MainWindow(QMainWindow):
         key = str(self.engine.settings["auth_key"])
         in_background(self, lambda: self.engine.update_online(key), done, online=True)
 
-    def check_app_update(self, report: Callable[[str], None] | None = None) -> None:
-        """Download a newer ClearScan if there is one. report is set when the user asked."""
-        say = report or (lambda text: None)
-        exe = updater.own_exe()
-        if not exe:
-            say("Only the built ClearScan.exe can update itself.")
-            return
-        if self._checking or (not report and not self.engine.settings.get("app_updates", True)):
-            return
-        self._checking = True
-        say("Looking for a new version…")
-
-        def work() -> Update | None:
-            if update := updater.find():
-                updater.download(update, exe, self._stop_download.is_set)
-            return update
-
-        def done(update: Update | None, error: Exception | None) -> None:
-            self._checking = False
-            if update and not report and not self.engine.settings.get("app_updates", True):
-                updater.discard(exe)  # switched off in the meantime
-                return
-            if error:
-                say(f"No update. {error}" if isinstance(error, UpdateError) else str(error))
-                if report or not isinstance(error, UpdateError):
-                    self.engine.history.write("UPDATE FAILED", str(error))
-            elif update is None:
-                say(f"Version {__version__} is the newest.")
-            elif update != self.update_ready:
-                self.update_ready = update
-                self.engine.history.write("APP UPDATE", f"Version {update.version} downloaded")
-                self.home.show_update(update)
-                say(f"Version {update.version} is ready. It is installed when you quit ClearScan.")
-            else:
-                say(f"Version {update.version} is ready. It is installed when you quit ClearScan.")
-
-        in_background(self, work, done, online=True)
-
-    def drop_app_update(self) -> None:
-        self.update_ready = None
-        self.home.new_version.hide()
-        if exe := updater.own_exe():
-            updater.discard(exe)
-
-    def restart_updated(self) -> None:
-        self.restart_exe = updater.own_exe()
-        self.leave()
-
-    def _install_update(self, visible: bool) -> None:
-        exe = updater.own_exe()
-        if not self.update_ready or not exe:
-            return
-        try:
-            updater.install(self.update_ready, exe)
-        except UpdateError as exc:
-            self.engine.history.write("UPDATE FAILED", str(exc))
-            self.restart_exe = None
-            if visible:
-                tell(self, "Update", str(exc))
-        else:
-            self.engine.history.write("APP UPDATE", f"Version {self.update_ready.version} installed")
-        self.update_ready = None
+    def interrupts(self) -> str:
+        """What a restart would get in the way of right now, or ""."""
+        if self.job is not None or self._queued:
+            return "a scan is running"
+        if not self.is_free():
+            return "files are being moved"
+        if any(state.busy or state.block for state in self.drives.states.values()):
+            return "a drive is blocked, and that would end"
+        if self.found or self._arrivals:
+            return "there are threats you have not dealt with"
+        if QApplication.activeModalWidget():
+            return "a question is open"
+        return ""
 
     def bring_forward(self) -> None:
         self._quiet = False
-        self._resident = True
+        self.resident = True
         self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
         self.show()
         self.raise_()
         self.activateWindow()
+        self.app_updates.window_opened()
 
     def handle(self, args: list[str]) -> None:
         """Act on command-line arguments, from this start or a later one."""
@@ -1085,7 +1040,7 @@ class MainWindow(QMainWindow):
         targets = [paths.absolute(a) for a in given if os.path.exists(paths.io_path(a))]
         if not quiet or not (quick or self.background):
             self.bring_forward()
-        self._resident |= not quick
+        self.resident |= not quick
         if targets:
             self._queued += targets
             self.collect.start()  # more may follow in a moment
@@ -1273,7 +1228,7 @@ class MainWindow(QMainWindow):
                 QApplication.alert(self)
             elif news:
                 self.bring_forward()
-            elif self.job is None and not self.watcher and not self._resident:
+            elif self.job is None and not self.watcher and not self.resident:
                 self.leave()
 
     def make_test_files(self) -> None:
@@ -1404,8 +1359,15 @@ class MainWindow(QMainWindow):
                 self._collect()
                 self.engine.record_scan(self.scan_name, self.job.progress(), self._new)
                 self.job = None
+        # Before anything is taken down, so that ClearScan can stay open if it does not work.
+        if self.restart_exe and (problem := self.app_updates.install()):
+            event.ignore()
+            self._leaving, self.restart_exe = False, None
+            self.bring_forward()
+            self.app_updates.failed_to_install(problem)
+            return
         self.closing.emit()
-        self._stop_download.set()
+        self.app_updates.closing()
         if self.watcher:
             self.watcher.stop()
             self.watcher = None
@@ -1415,7 +1377,9 @@ class MainWindow(QMainWindow):
         self.hide()
         QThreadPool.globalInstance().waitForDone()  # never quit halfway through moving a file
         self.drives.close_all()
-        self._install_update(visible)
+        problem = self.app_updates.install()
+        if problem and visible:
+            tell(self, "Update", problem)
         self.finished = True
         event.accept()
         self.closed.emit()
@@ -1515,7 +1479,8 @@ def run_app(args: list[str]) -> int:
     def begin() -> None:
         window.handle(args)
         window.update_if_due()
-        window.check_app_update()
+        window.app_updates.welcome()
+        window.app_updates.check()
         if engine.problems and window.isVisible():
             tell(window, APP_NAME, "Some of ClearScan's files were damaged.", "\n".join(engine.problems))
 
@@ -1524,7 +1489,7 @@ def run_app(args: list[str]) -> int:
     engine.close()
     single.close()
     if window.restart_exe:
-        updater.restart(window.restart_exe)
+        updater.restart(window.restart_exe, window.restart_args)
     if not online_pool().waitForDone(1000):
         os._exit(code)  # still waiting for a slow server; Python would wait for it too
     return code

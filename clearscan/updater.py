@@ -40,6 +40,10 @@ class UpdateError(Exception):
     """Message is written for the user."""
 
 
+class UpdateStopped(UpdateError):
+    """Not a failure: the user cancelled the download or closed ClearScan."""
+
+
 @dataclass(frozen=True)
 class Update:
     version: str
@@ -148,27 +152,38 @@ def _sha256(path: Path) -> str:
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def download(update: Update, exe: Path, stop: Callable[[], bool] = lambda: False) -> None:
+def download(
+    update: Update,
+    exe: Path,
+    stop: Callable[[], bool] = lambda: False,
+    progress: Callable[[int], object] = lambda percent: None,
+) -> None:
     """Fetch and verify the new version, next to the current one."""
     target = _staged(exe)
     try:
         if target.exists() and _sha256(target) == update.sha256:
             _note(exe).write_bytes(update.manifest)
             return  # already here from an earlier start
-        digest, size = hashlib.sha256(), 0
+        digest, size, percent = hashlib.sha256(), 0, 0
         with _open(update.file) as response, open(target, "wb") as out:
             while chunk := response.read1(CHUNK):
                 if stop():
-                    raise UpdateError("ClearScan was closed before the download finished.")
+                    raise UpdateStopped("The download was stopped before it finished.")
                 size += len(chunk)
                 if size > update.size:
                     break
                 digest.update(chunk)
                 out.write(chunk)
+                if (now := size * 100 // update.size) > percent:
+                    percent = now
+                    progress(percent)
         if size != update.size or digest.hexdigest() != update.sha256:
             target.unlink(missing_ok=True)
             raise UpdateError("The download was damaged or incomplete, so it was dropped.")
         _note(exe).write_bytes(update.manifest)
+    except UpdateStopped:
+        discard(exe)
+        raise
     except PermissionError:
         raise UpdateError(
             "ClearScan may not change files in its own folder. Move ClearScan.exe somewhere "

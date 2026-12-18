@@ -1,0 +1,5 @@
+New in 2.2.0:
+• ClearScan asks before it updates, and shows what is new and how far the download is.
+• If you prefer, it installs updates by itself and restarts when that interrupts nothing.
+• If an update does not work, ClearScan stays open and tells you why.
+• There is a black look with bright colours for OLED screens, under Settings.

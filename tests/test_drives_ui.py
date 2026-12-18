@@ -423,7 +423,7 @@ def test_quiet_weekly_scan_shows_no_panel(window, stick, samples, monkeypatch): 
     go = slow_down(window, monkeypatch)
     monkeypatch.setattr(paths, "quick_scan_targets", lambda: [str(samples / "5 clean file.txt")])
     window.hide()
-    window._resident = True
+    window.resident = True
     window.handle(["--quick", "--tray"])
     QTest.qWait(250)
     assert window.job and not window.panel.isVisible()

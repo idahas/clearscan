@@ -16,7 +16,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
 
 import release  # noqa: E402
 from clearscan import updater  # noqa: E402
-from clearscan.updater import Update, UpdateError  # noqa: E402
+from clearscan.updater import Update, UpdateError, UpdateStopped  # noqa: E402
 
 KEY, OTHER = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
 NEW = b"new program" * 1000
@@ -147,9 +147,21 @@ def test_left_over_update_is_checked_again(server, exe):
 
 
 def test_download_can_be_stopped(server, exe):
-    with pytest.raises(UpdateError, match="closed"):
+    with pytest.raises(UpdateStopped):
         updater.download(updater.find(), exe, lambda: True)
     assert updater.pending(exe) is None
+    assert [f.name for f in exe.parent.iterdir()] == ["ClearScan.exe"]
+
+
+def test_download_reports_its_progress(server, exe, monkeypatch):
+    class Slow(io.BytesIO):
+        def read1(self, size):
+            return super().read1(len(NEW) // 10)
+
+    monkeypatch.setattr(updater, "_open", lambda name: Slow(server[name]))
+    seen = []
+    updater.download(updater.find(), exe, progress=seen.append)
+    assert seen == list(range(10, 101, 10))
 
 
 def test_copy_without_key_says_so(monkeypatch, tmp_path):

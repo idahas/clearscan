@@ -80,7 +80,7 @@ The .exe comes with detection rules and a small starter list of known malware. U
 | "Scan with ClearScan" in File Explorer | off | adds an entry to the right-click menu |
 | Update the malware list once a day | on | only does something once you have added a key |
 | Keep ClearScan up to date | on | see below |
-| Appearance | same as Windows | light or dark |
+| Appearance | same as Windows | light, dark, or pure black with bright colours for OLED screens |
 
 Switch the Windows ones off before you delete ClearScan, so that nothing is left behind. If you
 move `ClearScan.exe`, switch them on again.
@@ -88,10 +88,20 @@ move `ClearScan.exe`, switch them on again.
 ### Updates to ClearScan
 
 When it opens, and every hour after that, ClearScan asks this repository's main branch
-(`release/latest.json`) whether there is a newer version. It downloads it, checks the publisher's
-signature and the file's SHA-256, and installs it when you quit ClearScan or click
-**Restart now**. If Windows was shut down first, it is installed the next time ClearScan starts.
-Nothing about you or your files is sent.
+(`release/latest.json`) whether there is a newer version. What happens then is up to you, under
+Settings:
+
+- **Ask me first** (as delivered): a window shows what is new. Nothing is downloaded until you click
+  **Update and restart**. After **Later** you are asked again a day later at the earliest.
+- **Install and restart without asking:** the update is downloaded in the background. ClearScan
+  restarts when no scan is running, no drive is blocked and no threats are waiting for you. If its
+  window is open, it counts down 30 seconds first and you can say **Not now**; the update is then
+  installed when you quit.
+- **Do not look for updates:** you can still click **Look for a new version**.
+
+Before anything is installed, ClearScan checks the publisher's signature and the file's SHA-256. If
+Windows was shut down first, a downloaded update is installed the next time ClearScan starts. If
+something goes wrong, the version you have stays in place. Nothing about you or your files is sent.
 
 ## Where things are kept
 
@@ -149,10 +159,10 @@ Run the tests: `python -m pytest tests`
 
 ## Publishing a new version
 
-1. Raise the version in `clearscan/__init__.py` and `assets/version_info.txt`.
+1. Raise the version in `clearscan/__init__.py` and `assets/version_info.txt`, and write what is
+   new in `data/whats_new.txt`. Users read that text before and after they update.
 2. Run `build.bat`, then `dist\ClearScan.exe --selftest report.txt` and read the report.
-3. Run `.venv\Scripts\python tools\release.py make "What is new"`. This signs the .exe and fills
-   `release`.
+3. Run `.venv\Scripts\python tools\release.py make`. This signs the .exe and fills `release`.
 4. Commit everything and push to main. Installed copies pick it up within the hour.
 
 Signing uses the private key `.clearscan\update-signing.key` in your user folder. Back it up

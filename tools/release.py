@@ -1,10 +1,11 @@
 """Prepares a ClearScan update for publishing.
 
     python tools/release.py keygen                  once: create the signing key
-    python tools/release.py make "What is new"      after build.bat: sign dist/ClearScan.exe
+    python tools/release.py make                    after build.bat: sign dist/ClearScan.exe
 
-"make" fills the release folder. Installed copies see the update once that folder is on the main
-branch: git add release, commit, push.
+"make" fills the release folder. Users read data/whats_new.txt before they update.
+Installed copies see the update once that folder is on the main branch: git add release, commit,
+push.
 
 The private key is in .clearscan in your user folder. Keep a backup and never put it in the
 repository: whoever has it can send updates to every copy of ClearScan.
@@ -96,7 +97,10 @@ if __name__ == "__main__":
     match sys.argv[1:]:
         case ["keygen"]:
             keygen()
-        case ["make", notes]:
+        case ["make"]:
+            notes = (ROOT / "data" / "whats_new.txt").read_text("utf-8").strip()
+            if __version__ not in notes or len(notes) > 500:
+                sys.exit("data/whats_new.txt must name this version and be 500 characters at most.")
             private = serialization.load_pem_private_key(PRIVATE.read_bytes(), None)
             make(notes, ROOT / "dist" / "ClearScan.exe", ROOT / "release", private)
         case _:

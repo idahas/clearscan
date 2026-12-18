@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import QCheckBox, QLabel, QRadioButton
 
 from .. import __version__, paths, winsetup
 from . import theme
+from .update import ASK, AUTO, OFF
 from .widgets import Card, Page, button, in_background, label, row
 
 if TYPE_CHECKING:
@@ -80,17 +81,38 @@ class SettingsPage(Page):
         )
         self.auto.toggled.connect(self._auto_toggled)
 
-        self.app_updates = self._switch(
-            card,
-            "Keep ClearScan up to date",
-            f"You have version {__version__}. New versions are downloaded from ClearScan's GitHub "
-            "page, checked, and installed when you quit ClearScan.",
+        card = self._card("Updates to ClearScan")
+        card.body.addWidget(
+            label(
+                f"You have version {__version__}. New versions come from ClearScan's GitHub page "
+                "and are checked before they are installed.",
+                "muted",
+                wrap=True,
+            )
         )
-        self.app_updates.toggled.connect(self._app_updates_toggled)
+        self.update_modes: dict[str, QRadioButton] = {}
+        for mode, text in (
+            (ASK, "Ask me first"),
+            (AUTO, "Install and restart without asking, when that interrupts nothing"),
+            (OFF, "Do not look for updates"),
+        ):
+            choice = self.update_modes[mode] = QRadioButton(text)
+            choice.setAccessibleDescription("Updates to ClearScan")
+            choice.toggled.connect(lambda on, mode=mode: on and self._updates_chosen(mode))
+            card.body.addWidget(choice)
+        self.check_now = button(
+            "Look for a new version", lambda: window.app_updates.check(self._say)
+        )
+        card.body.addLayout(row(self.check_now, None))
 
         card = self._card("Appearance")
         self.looks: dict[str, QRadioButton] = {}
-        for look, text in (("system", "Same as Windows"), ("light", "Light"), ("dark", "Dark")):
+        for look, text in (
+            ("system", "Same as Windows"),
+            ("light", "Light"),
+            ("dark", "Dark"),
+            ("black", "Black, for OLED screens"),
+        ):
             self.looks[look] = QRadioButton(text)
             self.looks[look].setAccessibleDescription("Appearance")
             self.looks[look].toggled.connect(lambda on, look=look: on and self._look_chosen(look))
@@ -99,10 +121,7 @@ class SettingsPage(Page):
         card.body.addLayout(line)
 
         self.recheck = button("Check every file again next time", self._forget)
-        self.check_now = button(
-            "Look for a new version", lambda: window.check_app_update(self._say)
-        )
-        self.list.addLayout(row(self.check_now, self.recheck, None))
+        self.list.addLayout(row(self.recheck, None))
         self.list.addWidget(
             label(
                 "ClearScan skips files it found clean before, as long as neither the file nor "
@@ -144,8 +163,8 @@ class SettingsPage(Page):
         self.scan_drives.setEnabled(paths.IS_WINDOWS)
         self.block_drives.setEnabled(self.window_.drives.automatic)
         self._set(self.auto, bool(settings.get("auto_update", True)))
-        self._set(self.app_updates, bool(settings.get("app_updates", True)))
         self._filling = True
+        self.update_modes[self.window_.app_updates.mode].setChecked(True)
         self.looks[theme.known(settings.get("appearance"))].setChecked(True)
         self._filling = False
         self.notice.hide()
@@ -221,11 +240,9 @@ class SettingsPage(Page):
             if on:
                 self.window_.update_if_due()
 
-    def _app_updates_toggled(self, on: bool) -> None:
+    def _updates_chosen(self, mode: str) -> None:
         if not self._filling:
-            self.window_.engine.save_setting("app_updates", on)
-            if not on:
-                self.window_.drop_app_update()
+            self.window_.app_updates.set_mode(mode)
 
     def _look_chosen(self, look: str) -> None:
         if not self._filling:

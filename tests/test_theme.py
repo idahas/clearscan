@@ -1,4 +1,4 @@
-"""Light and dark: readable, switched at once, and following Windows."""
+"""Light, dark and black: readable, switched at once, and following Windows."""
 
 from __future__ import annotations
 
@@ -17,7 +17,8 @@ from clearscan.ui import window as ui
 
 # Of the style sheet in 2.0.1, plus the scan panel that 2.1 added
 LIGHT_STYLE = "43d3f5da8cdf9424d55d46344cd99c057230291e6676a1920ec2d504d978f3b8"
-BOTH = pytest.mark.parametrize("c", [theme.LIGHT, theme.DARK], ids=["light", "dark"])
+EVERY = pytest.mark.parametrize("c", theme.LOOKS.values(), ids=theme.LOOKS)
+DARK_ONES = pytest.mark.parametrize("look", ["dark", "black"])
 
 
 def luminance(colour):
@@ -36,7 +37,7 @@ def too_low(c, pairs, least):
     return {pair: round(contrast(c, pair), 2) for pair in pairs if contrast(c, pair) < least}
 
 
-@BOTH
+@EVERY
 def test_text_is_readable(c):
     pairs = [f"{text} on {back}" for text in ("ink", "muted") for back in ("paper", "card", "tint")]
     for text in ("action", "danger", "warn"):
@@ -47,20 +48,32 @@ def test_text_is_readable(c):
     assert too_low(c, pairs, 4.5) == {}
 
 
-@BOTH
+@EVERY
 def test_focus_and_progress_can_be_seen(c):
     pairs = ["action on paper", "action on card", "action on groove"]
     pairs += ["rail_focus on rail", "rail_focus on rail_on"]
     assert too_low(c, pairs, 3) == {}
 
 
-def test_outlines_and_disabled_controls_in_dark():
+@DARK_ONES
+def test_outlines_and_disabled_controls(look):
+    c = theme.LOOKS[look]
     pairs = [f"edge on {back}" for back in ("paper", "card", "tint", "groove")]
     pairs += ["off_text on off", "off_text on card", "on_action_off on action_off"]
     pairs += ["danger_off on card", "panel_edge on card", "on_action on off_text"]
-    pairs += [f"ink on {theme.DARK_FOCUSED}"]  # the focus ring
-    assert too_low(theme.DARK, pairs, 3) == {}
-    assert too_low(theme.DARK, [f"on_action on {theme.DARK_FOCUSED}"], 4.5) == {}
+    pairs += ["ink on action_focused"]  # the focus ring
+    assert too_low(c, pairs, 3) == {}
+    assert too_low(c, ["on_action on action_focused"], 4.5) == {}
+
+
+def test_black_switches_the_pixels_off():
+    """Only #000000 does that on an OLED screen; the darkest grey still glows."""
+    c = theme.BLACK
+    assert {c.paper, c.card, c.rail} == {"#000000"}
+    pairs = [f"{text} on {back}" for text in (theme.CYAN, theme.VIOLET) for back in ("card", "tint")]
+    pairs += [f"{theme.CYAN} on rail_on", f"{theme.CYAN} on rail_hover"]
+    assert too_low(c, pairs, 4.5) == {}
+    assert too_low(c, [f"{theme.CYAN} on groove"], 3) == {}  # where the progress bar starts
 
 
 def test_light_is_what_it_was_in_2_0():
@@ -140,7 +153,57 @@ def test_choice_in_settings_is_applied_and_saved(window):  # noqa: F811
     assert theme.colours() is theme.LIGHT and window.engine.settings["appearance"] == "light"
 
 
-@pytest.mark.parametrize("junk", ["", "DARK", "blue", None, 1, True, ["dark"], {"a": 1}])
+def test_black_is_chosen_and_kept(window, samples):  # noqa: F811
+    scan(window, samples)
+    click(window.nav.button(6))
+    page = window.settings_page
+    heights = {b: b.height() for b in page.findChildren(QCheckBox)}
+    sizes = [w.size() for w in (window.results, window.results.table)]
+    page.looks["black"].click()
+    assert theme.colours() is theme.BLACK
+    assert window.engine.settings["appearance"] == "black"
+    assert back_of(page) == back_of(window.results) == "#000000"
+    assert {b: b.height() for b in heights} == heights  # nothing moves
+    assert [w.size() for w in (window.results, window.results.table)] == sizes
+    page.refresh()
+    assert page.looks["black"].isChecked()
+
+    theme.use("system")
+    again = Engine()  # as after a restart
+    other = ui.MainWindow(again)
+    assert theme.colours() is theme.BLACK
+    other.close()
+    again.close()
+    theme.use("light")
+
+
+def test_windows_does_not_change_black(window, app, monkeypatch):  # noqa: F811
+    theme.use("black")
+    monkeypatch.setattr(theme, "windows_is_dark", lambda: False)
+    app.styleHints().colorSchemeChanged.emit(Qt.ColorScheme.Light)
+    assert theme.colours() is theme.BLACK
+    monkeypatch.setattr(theme, "windows_is_dark", lambda: True)
+    theme.use("system")
+    assert theme.colours() is theme.DARK  # black is only there for those who choose it
+
+
+def test_title_bars_are_black_only_with_black(window, app, monkeypatch):  # noqa: F811
+    done = []
+    monkeypatch.setattr(theme, "_set_frame", lambda w, what, value: done.append((what, value)))
+    theme.use("black")
+    assert (theme.TITLE_BAR, 0) in done
+    done.clear()
+    app.focusWindowChanged.emit(window.windowHandle())  # as a new window does
+    app.focusWindowChanged.emit(None)  # another program was clicked
+    assert set(done) == {(theme.TITLE_BAR, 0)}
+    theme.use("dark")
+    assert (theme.TITLE_BAR, theme.AS_WINDOWS_DOES) in done
+    done.clear()
+    app.focusWindowChanged.emit(window.windowHandle())
+    assert done == []
+
+
+@pytest.mark.parametrize("junk", ["", "DARK", "blue", None, 1, True, ["dark"], {"a": 1}, "BLACK"])
 def test_odd_saved_choice_counts_as_same_as_windows(window, monkeypatch, junk):  # noqa: F811
     window.engine.save_setting("appearance", junk)
     monkeypatch.setattr(theme, "windows_is_dark", lambda: True)
@@ -180,9 +243,11 @@ def test_everything_else_gets_the_dark_palette(window, app):  # noqa: F811
     assert frame.pixelColor(8, frame.height() // 2).name().upper() == theme.DARK.card
 
 
-def test_the_tick_is_found(window):  # noqa: F811
+@DARK_ONES
+def test_the_tick_is_found(window, look):  # noqa: F811
     """A picture that is missing would only show as an empty green box."""
-    theme.use("dark")
+    theme.use(look)
+    c = theme.colours()
     window.nav.button(3).click()
     table = window.exclusions.table
     table.fill([("a", ("File", "a")), ("b", ("File", "b"))])
@@ -194,4 +259,4 @@ def test_the_tick_is_found(window):  # noqa: F811
         for x in range(image.width())
         for y in range(image.height())
     }
-    assert {theme.DARK.action, theme.DARK.on_action} <= seen
+    assert {c.action, c.on_action} <= seen

@@ -1,11 +1,11 @@
-"""Colours and the style sheet, in a light and a dark version, and switching between them."""
+"""Colours and the style sheet, in a light, a dark and a black version, and switching."""
 
 import ctypes
 import sys
 from dataclasses import dataclass
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QColor, QPalette
+from PyQt6.QtGui import QColor, QPalette, QWindow
 from PyQt6.QtWidgets import QApplication
 
 from .. import paths
@@ -43,6 +43,8 @@ class Colours:
     rail_strong: str
     rail_note: str
     rail_focus: str
+    # Not for light: a bright filled button or box is too close to the ring around it.
+    action_focused: str = ""
 
 
 LIGHT = Colours(
@@ -109,11 +111,52 @@ DARK = Colours(
     rail_strong="#FFFFFF",
     rail_note="#A9C2BD",
     rail_focus="#5FD3A6",
+    action_focused="#399574",
 )
 
+# For OLED screens, where a black pixel is switched off: lines instead of lighter areas show where
+# things begin, and the few colours there are can be bright.
+BLACK = Colours(
+    paper="#000000",
+    card="#000000",
+    ink="#F2F6FA",
+    muted="#A8B4C2",
+    line="#2C3540",
+    row_line="#1B2129",
+    edge="#7F8D9C",
+    hover="#17202B",
+    tint="#21124A",
+    groove="#222A33",
+    off="#0C0F13",
+    off_text="#7A8693",
+    action="#00F59B",
+    action_hover="#6BFFC6",
+    action_off="#0B4A37",
+    on_action="#08211A",
+    on_action_off="#8DB8A8",
+    danger="#FF5470",
+    danger_hover="#33081A",
+    danger_off="#A9697A",
+    danger_off_edge="#5C2A38",
+    warn="#FFC21A",
+    panel_edge="#00DCFF",
+    rail="#000000",
+    rail_hover="#17202B",
+    rail_on="#21124A",
+    rail_text="#C5D0DC",
+    rail_strong="#FFFFFF",
+    rail_note="#A8B4C2",
+    rail_focus="#00DCFF",
+    action_focused="#009F68",
+)
+CYAN, VIOLET = "#00DCFF", "#AE85FF"  # black only: more colours next to the green
 
-# Dark only: the light green of a filled button or box is too close to the ring around it.
-DARK_FOCUSED = "#399574"
+LOOKS = {"light": LIGHT, "dark": DARK, "black": BLACK}
+
+# What can be set on the frame that Windows draws around a window
+DARK_FRAME = 20  # DWMWA_USE_IMMERSIVE_DARK_MODE
+TITLE_BAR = 35  # DWMWA_CAPTION_COLOR; Windows 10 does not know it and leaves the bar dark grey
+AS_WINDOWS_DOES = 0xFFFFFFFF  # DWMWA_COLOR_DEFAULT
 
 
 def palette(c: Colours) -> QPalette:
@@ -135,7 +178,7 @@ def palette(c: Colours) -> QPalette:
         (role.Link, c.action),
     ):
         p.setColor(which, QColor(colour))
-    if c is DARK:  # Windows may be light, and then Qt fills in the rest with light greys
+    if c is not LIGHT:  # Windows may be light, and then Qt fills in the rest with light greys
         for which, colour in (
             (role.Light, c.edge),
             (role.Midlight, c.line),
@@ -230,11 +273,11 @@ QLineEdit:focus, QPlainTextEdit:focus {{ border: 2px solid {c.action}; padding: 
 #notice {{
     background: {c.tint}; color: {c.ink}; border-radius: 8px; padding: 10px 14px;
 }}
-""" + (dark_only(c) if c is DARK else "")
+""" + (dark_only(c) if c is not LIGHT else "") + (black_only(c) if c is BLACK else "")
 
 
 def dark_only(c: Colours) -> str:
-    """What Qt draws well by itself on a light background, but too faintly on a dark one."""
+    """Dark and black: what Qt draws well by itself on light, but too faintly on these."""
     tick = (paths.resource_dir() / "data" / "tick.png").as_posix()
     return f"""
 QCheckBox, QRadioButton {{ min-height: 24px; }}
@@ -259,7 +302,7 @@ QCheckBox::indicator:focus, QRadioButton::indicator:focus {{
 QCheckBox::indicator:disabled, QRadioButton::indicator:disabled {{ border-color: {c.off_text}; }}
 QCheckBox::indicator:checked:disabled {{ background: {c.off_text}; }}
 
-QPushButton#primary:focus, QCheckBox::indicator:checked:focus {{ background: {DARK_FOCUSED}; }}
+QPushButton#primary:focus, QCheckBox::indicator:checked:focus {{ background: {c.action_focused}; }}
 
 QScrollBar {{ background: {c.groove}; border: none; border-radius: 6px; }}
 QScrollBar:vertical {{ width: 12px; }}
@@ -281,6 +324,20 @@ QMenu::separator {{ height: 1px; background: {c.line}; margin: 4px 8px; }}
 """
 
 
+def black_only(c: Colours) -> str:
+    return f"""
+#rail {{ border-right: 1px solid {c.line}; }}
+#rail QPushButton:checked {{ color: {CYAN}; }}
+#number {{ color: {CYAN}; }}
+QPushButton#quiet {{ color: {CYAN}; }}
+QPushButton#quiet:disabled {{ color: {c.off_text}; }}
+QProgressBar::chunk {{
+    background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 0, stop: 0 {CYAN}, stop: 1 {c.action});
+}}
+#notice {{ border: 1px solid {VIOLET}; padding: 9px 13px; }}
+"""
+
+
 class _State:
     choice = "system"
     colours: Colours | None = None  # as shown now; None before the first use()
@@ -292,21 +349,26 @@ def colours() -> Colours:
 
 def known(choice: object) -> str:
     """The saved choice, or "system" if that is missing or makes no sense."""
-    return choice if choice in ("light", "dark") else "system"
+    return choice if isinstance(choice, str) and choice in LOOKS else "system"
 
 
 def use(choice: object) -> None:
-    """Show every window in "light" or "dark", or with "system" the way Windows is set."""
+    """Show every window in one of the LOOKS, or with "system" the way Windows is set."""
     _State.choice = known(choice)
-    scheme = {"light": Qt.ColorScheme.Light, "dark": Qt.ColorScheme.Dark}
+    scheme = {
+        "light": Qt.ColorScheme.Light,
+        "dark": Qt.ColorScheme.Dark,
+        "black": Qt.ColorScheme.Dark,
+    }
     # For the windows of Windows itself, such as "choose a file", and the title bars of new ones.
     QApplication.styleHints().setColorScheme(scheme.get(_State.choice, Qt.ColorScheme.Unknown))
     _show()
 
 
 def follow_windows() -> None:
-    """From now on, notice it when the Windows theme is changed."""
+    """From now on, notice it when the Windows theme is changed or a new window opens."""
     QApplication.styleHints().colorSchemeChanged.connect(_show)
+    QApplication.instance().focusWindowChanged.connect(_blacken_title_bar)
 
 
 def windows_is_dark() -> bool:
@@ -314,26 +376,36 @@ def windows_is_dark() -> bool:
 
 
 def _show() -> None:
-    dark = _State.choice == "dark" or (_State.choice == "system" and windows_is_dark())
-    wanted = DARK if dark else LIGHT
+    look = _State.choice
+    if look == "system":
+        look = "dark" if windows_is_dark() else "light"
+    wanted = LOOKS[look]
     if wanted is not _State.colours:
         _State.colours = wanted
         app = QApplication.instance()
         app.setPalette(palette(wanted))
         app.setStyleSheet(style(wanted))
-        _colour_title_bars(dark)
+        _colour_title_bars()
 
 
-def _colour_title_bars(dark: bool) -> None:
+def _colour_title_bars() -> None:
     """Qt does this for new windows only: at the switch it still sees the old palette."""
+    for widget in QApplication.topLevelWidgets():
+        if window := widget.windowHandle():
+            _set_frame(window, DARK_FRAME, colours() is not LIGHT)
+            _set_frame(window, TITLE_BAR, 0 if colours() is BLACK else AS_WINDOWS_DOES)
+
+
+def _blacken_title_bar(window: QWindow | None) -> None:
+    """For windows opened after the switch: Qt makes their title bars dark grey, not black."""
+    if window and colours() is BLACK:
+        _set_frame(window, TITLE_BAR, 0)
+
+
+def _set_frame(window: QWindow, what: int, value: int) -> None:
     if sys.platform != "win32" or QApplication.platformName() != "windows":
         return
-    on = ctypes.c_int(dark)
-    for window in QApplication.topLevelWidgets():
-        if window.windowHandle():
-            ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                ctypes.c_void_p(int(window.winId())),
-                20,  # DWMWA_USE_IMMERSIVE_DARK_MODE
-                ctypes.byref(on),
-                ctypes.sizeof(on),
-            )
+    number = ctypes.c_uint(value)
+    ctypes.windll.dwmapi.DwmSetWindowAttribute(
+        ctypes.c_void_p(int(window.winId())), what, ctypes.byref(number), ctypes.sizeof(number)
+    )
