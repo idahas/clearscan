@@ -1,0 +1,10 @@
+# Needs Python 3.13: yara-python has no ready-made Windows build for 3.14 yet.
+PyQt6==6.12.1
+yara-python==4.5.4
+cryptography==51.0.1
+
+# Only for building the .exe
+pyinstaller==6.22.3
+
+# Only for running the tests
+pytest==9.2.0

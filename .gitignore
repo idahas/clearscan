@@ -1,0 +1,9 @@
+dist/
+build/
+.venv/
+__pycache__/
+.pytest_cache/
+*.spec
+ClearScan_Data/
+# The signing key belongs in your user folder, never here.
+*.key
