@@ -12,6 +12,9 @@ your regular antivirus on.
   drive, including the Windows folder. **Custom Folder Scan** checks one folder. **Startup Scan**
   checks programs that start with Windows and programs running now. You can also drop a file or
   folder onto `ClearScan.exe`.
+- **USB sticks, memory cards and external disks** are scanned when you plug them in, see below.
+- When the window is minimised or closed during a scan, a small panel shows how far it is. You can
+  drag it, stop the scan from it, or hide it.
 - Archives and Office macros are opened in memory. A threat inside an archive is listed with the
   archive's name, because only the whole file can be quarantined or deleted.
 - Nothing is removed automatically. Tick the files you want to deal with, then choose
@@ -23,6 +26,22 @@ your regular antivirus on.
 
 ClearScan never removes files from the Windows folder, because a false alarm there could stop the
 computer from starting. It still reports them.
+
+### Drives you plug in
+
+ClearScan scans a new drive while it is open or next to the clock. If it finds something, it
+**blocks** the drive: no program can open anything on it until you unblock it, eject it or have
+dealt with every threat. Quarantine and delete still work on a blocked drive. Under **Drives** you
+can also scan, block and eject any connected drive yourself. Nothing is ejected without a click.
+
+- The drive is open while its scan is running, because the block would also keep ClearScan out. Wait
+  for the result before you open anything on it.
+- The block ends when ClearScan quits. It protects this computer, it does not clean the drive.
+- Windows may not let a normal user block an external hard disk. ClearScan then says so; ejecting
+  still works.
+- Sticks and cards are read in full every time. On external disks, files that have not changed
+  since they were found clean are skipped.
+- Drives that were already connected when ClearScan started are listed, not scanned.
 
 ### First start
 
@@ -54,11 +73,14 @@ The .exe comes with detection rules and a small starter list of known malware. U
 | Switch | Default | What it does |
 | --- | --- | --- |
 | Check new files in Downloads | off | checks files as they arrive and warns you; ClearScan stays next to the clock |
-| Start with Windows | off | keeps watching after a restart |
+| Scan USB sticks and other drives when they are plugged in | on | see above; ClearScan stays next to the clock |
+| Block a drive when threats are found on it | on | see above |
+| Start with Windows | off | keeps all this going after a restart |
 | Weekly Quick Scan | off | a scheduled task, Sundays at 12:00 |
 | "Scan with ClearScan" in File Explorer | off | adds an entry to the right-click menu |
 | Update the malware list once a day | on | only does something once you have added a key |
 | Keep ClearScan up to date | on | see below |
+| Appearance | same as Windows | light or dark |
 
 Switch the Windows ones off before you delete ClearScan, so that nothing is left behind. If you
 move `ClearScan.exe`, switch them on again.
@@ -67,7 +89,7 @@ move `ClearScan.exe`, switch them on again.
 
 When it opens, and every hour after that, ClearScan asks this repository's main branch
 (`release/latest.json`) whether there is a newer version. It downloads it, checks the publisher's
-signature and the file's SHA-256, and installs it when you close ClearScan or click
+signature and the file's SHA-256, and installs it when you quit ClearScan or click
 **Restart now**. If Windows was shut down first, it is installed the next time ClearScan starts.
 Nothing about you or your files is sent.
 
@@ -96,6 +118,8 @@ Deleting `ClearScan_Data` also deletes everything in quarantine.
   Signatures of programs inside archives cannot be verified, so some findings there say so.
   Archives it could not open fully are counted in the results.
 - It does not look at memory or the boot sector.
+- Phones and cameras without a drive letter cannot be scanned. Neither can a drive that is locked
+  with BitLocker until you unlock it. A USB device that pretends to be a keyboard is not noticed.
 - Files that exist only in OneDrive or another cloud are skipped, not downloaded.
 - The rules look for common tricks. They can miss new malware and can flag harmless files.
 - In the Windows folder, a few rules about fake Windows programs are off, since the real ones
@@ -150,6 +174,7 @@ To refresh the community rules, see `tools/update_community_rules.py`.
 | `clearscan/cache.py` | remembers unchanged clean files |
 | `clearscan/inventory.py` | startup and running programs |
 | `clearscan/watcher.py` | watches Downloads |
+| `clearscan/drives.py` | notices, blocks and ejects external drives |
 | `clearscan/winsetup.py` | the switches that change Windows |
 | `clearscan/quarantine.py` | encrypt, restore, delete |
 | `clearscan/updater.py`, `tools/release.py` | signed updates of ClearScan itself |

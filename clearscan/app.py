@@ -70,9 +70,11 @@ class Engine:
 
     # ------------------------------------------------------------------ scans
 
-    def new_scan(self, label: str, targets: list[str]) -> ScanJob:
+    def new_scan(self, label: str, targets: list[str], afresh: bool = False) -> ScanJob:
+        """afresh: check every file, also those that were found clean before."""
         self.history.write("SCAN STARTED", f"{label}: {', '.join(targets)}")
-        return ScanJob(self.detector, targets)
+        detector = Detector(self.hashes, self.rules, self.whitelist) if afresh else self.detector
+        return ScanJob(detector, targets)
 
     def new_startup_scan(self, label: str) -> ScanJob:
         """Check the programs that start with Windows and the ones running now."""

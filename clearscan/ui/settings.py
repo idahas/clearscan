@@ -5,9 +5,10 @@ from __future__ import annotations
 import sys
 from typing import TYPE_CHECKING
 
-from PyQt6.QtWidgets import QCheckBox, QLabel
+from PyQt6.QtWidgets import QCheckBox, QLabel, QRadioButton
 
-from .. import __version__, winsetup
+from .. import __version__, paths, winsetup
+from . import theme
 from .widgets import Card, Page, button, in_background, label, row
 
 if TYPE_CHECKING:
@@ -38,10 +39,24 @@ class SettingsPage(Page):
             "Files are checked as they arrive. ClearScan stays next to the clock when you close "
             "its window. It warns you; it does not block or remove anything by itself.",
         )
+        self.scan_drives = self._switch(
+            card,
+            "Scan USB sticks and other drives when they are plugged in",
+            "Also memory cards and external disks. ClearScan stays next to the clock when you "
+            "close its window.",
+        )
+        self.block_drives = self._switch(
+            card,
+            "Block a drive when threats are found on it",
+            "After the scan, no program can open anything on it until you have decided what to "
+            "do. While the scan is still running, the drive is open.",
+        )
         self.startup = self._switch(
-            card, "Start with Windows", "So that Downloads is still watched after a restart."
+            card, "Start with Windows", "So that all this still works after a restart."
         )
         self.watch.toggled.connect(self._watch_toggled)
+        self.scan_drives.toggled.connect(self._scan_drives_toggled)
+        self.block_drives.toggled.connect(self._block_drives_toggled)
         self.startup.toggled.connect(lambda on: self._windows("start_with_windows", on))
 
         card = self._card("Convenience")
@@ -69,9 +84,19 @@ class SettingsPage(Page):
             card,
             "Keep ClearScan up to date",
             f"You have version {__version__}. New versions are downloaded from ClearScan's GitHub "
-            "page, checked, and installed when you close ClearScan.",
+            "page, checked, and installed when you quit ClearScan.",
         )
         self.app_updates.toggled.connect(self._app_updates_toggled)
+
+        card = self._card("Appearance")
+        self.looks: dict[str, QRadioButton] = {}
+        for look, text in (("system", "Same as Windows"), ("light", "Light"), ("dark", "Dark")):
+            self.looks[look] = QRadioButton(text)
+            self.looks[look].setAccessibleDescription("Appearance")
+            self.looks[look].toggled.connect(lambda on, look=look: on and self._look_chosen(look))
+        line = row(*self.looks.values(), None)
+        line.setSpacing(28)
+        card.body.addLayout(line)
 
         self.recheck = button("Check every file again next time", self._forget)
         self.check_now = button(
@@ -114,8 +139,15 @@ class SettingsPage(Page):
     def refresh(self) -> None:
         settings = self.window_.engine.settings
         self._set(self.watch, bool(settings.get("watch_downloads")))
+        self._set(self.scan_drives, self.window_.drives.automatic)
+        self._set(self.block_drives, bool(settings.get("block_drives", True)))
+        self.scan_drives.setEnabled(paths.IS_WINDOWS)
+        self.block_drives.setEnabled(self.window_.drives.automatic)
         self._set(self.auto, bool(settings.get("auto_update", True)))
         self._set(self.app_updates, bool(settings.get("app_updates", True)))
+        self._filling = True
+        self.looks[theme.known(settings.get("appearance"))].setChecked(True)
+        self._filling = False
         self.notice.hide()
         if not self.exe:
             for box in self._features.values():
@@ -133,9 +165,9 @@ class SettingsPage(Page):
             for feature, box in self._features.items():
                 self._set(box, states[feature] == "on")
                 box.setEnabled(True)
-            # Useless without watching, but an old entry must still be removable.
+            # Useless with nothing to do, but an old entry must still be removable.
             set_before = states["start_with_windows"] != "off"
-            self.startup.setEnabled(self.watch.isChecked() or set_before)
+            self.startup.setEnabled(self.window_.background or set_before)
             if "moved" in states.values():
                 self._say(
                     "ClearScan.exe has moved since some of these were switched on, so they point "
@@ -161,9 +193,26 @@ class SettingsPage(Page):
             self._set(self.watch, False)
             self._say(problem)
             return
+        self._background_changed()
+
+    def _scan_drives_toggled(self, on: bool) -> None:
+        if not self._filling:
+            self.window_.set_scan_drives(on)
+            self.block_drives.setEnabled(on)
+            self._background_changed()
+
+    def _block_drives_toggled(self, on: bool) -> None:
+        if not self._filling:
+            self.window_.engine.save_setting("block_drives", on)
+            self.window_.engine.history.write(
+                "SETTING", f"{self.block_drives.text()}: {'on' if on else 'off'}"
+            )
+
+    def _background_changed(self) -> None:
         if self.exe:
-            self.startup.setEnabled(on)
-            if not on and self.startup.isChecked():
+            needed = self.window_.background
+            self.startup.setEnabled(needed)
+            if not needed and self.startup.isChecked():
                 self.startup.setChecked(False)  # nothing left to do at start-up
 
     def _auto_toggled(self, on: bool) -> None:
@@ -178,6 +227,11 @@ class SettingsPage(Page):
             if not on:
                 self.window_.drop_app_update()
 
+    def _look_chosen(self, look: str) -> None:
+        if not self._filling:
+            self.window_.engine.save_setting("appearance", look)
+            theme.use(look)
+
     def _windows(self, feature: str, on: bool) -> None:
         if self._filling or not self.exe:
             return
@@ -185,7 +239,7 @@ class SettingsPage(Page):
         box.setEnabled(False)
 
         def done(_: object, error: Exception | None) -> None:
-            box.setEnabled(feature != "start_with_windows" or self.watch.isChecked())
+            box.setEnabled(feature != "start_with_windows" or self.window_.background)
             if error:
                 self._set(box, not on)
                 self._say(str(error))

@@ -76,6 +76,11 @@ class Progress:
         return self.scanned + self.unchanged + self.locked
 
     @property
+    def partial(self) -> bool:
+        """Stopped, failed, or nothing could be read: finding no threat then means little."""
+        return bool(self.cancelled or self.error or (self.unreadable and not self.checked))
+
+    @property
     def skipped(self) -> int:
         return self.unreadable + self.too_large + self.cloud_only
 

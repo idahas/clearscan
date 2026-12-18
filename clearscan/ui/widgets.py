@@ -241,6 +241,8 @@ def confirm(
     box.setInformativeText(detail)
     accept = box.addButton(yes, QMessageBox.ButtonRole.AcceptRole)
     accept.setObjectName("danger" if danger else "primary")
+    accept.style().unpolish(accept)  # it was styled before it had this name
+    accept.style().polish(accept)
     cancel = box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
     box.setDefaultButton(cancel if danger else accept)
     box.setEscapeButton(cancel)

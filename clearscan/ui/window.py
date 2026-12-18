@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QThreadPool, QTimer, QUrl, pyqtSignal
-from PyQt6.QtGui import QColor, QDesktopServices, QIcon
+from PyQt6.QtGui import QBrush, QColor, QDesktopServices, QIcon
 from PyQt6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -36,12 +36,15 @@ from PyQt6.QtWidgets import (
 
 from .. import APP_NAME, __version__, paths, updater
 from ..app import Engine, Outcome
+from ..drives import Drive
 from ..hashdb import FeedError
 from ..history import History
 from ..scanner import Progress, ScanJob, Threat
 from ..updater import Update, UpdateError
 from ..watcher import FolderWatcher
 from . import theme
+from .drives import DrivesPage, FoundOnDrive, root_of
+from .floating import ScanPanel
 from .settings import SettingsPage
 from .single import SingleInstance
 from .widgets import (
@@ -126,7 +129,7 @@ class HomePage(Page):
             ),
             (
                 "Custom Folder Scan",
-                "One folder you choose, such as a USB stick or a download you are unsure about.",
+                "One folder you choose, such as a download you are unsure about.",
                 window.custom_scan,
                 False,
             ),
@@ -200,17 +203,23 @@ class HomePage(Page):
             f"Checks against {engine.hashes.count():,} known malware fingerprints "
             f"and {engine.rules.count:,} detection rules."
         )
+        watched = []
+        if self.window_.watcher:
+            watched.append("new files in Downloads")
+        if self.window_.drives.automatic:
+            watched.append("drives you plug in")
         self.advice.setText(
-            "Watching Downloads for new files. Keep your regular antivirus switched on as well."
-            if self.window_.watcher
+            f"ClearScan also checks {' and '.join(watched)} by itself. Keep your regular "
+            "antivirus switched on as well."
+            if watched
             else "ClearScan checks files when you ask it to. Keep your regular antivirus switched "
-            "on for protection in between. Settings has an option to watch Downloads."
+            "on for protection in between. Settings has more options."
         )
 
     def show_update(self, update: Update) -> None:
         notes = f" {update.notes}" if update.notes else ""
         self.new_version_text.setText(
-            f"ClearScan {update.version} is ready and will be installed when you close it.{notes}"
+            f"ClearScan {update.version} is ready and will be installed when you quit it.{notes}"
         )
         self.new_version.show()
 
@@ -278,13 +287,27 @@ class ScanPage(Page):
 # ----------------------------------------------------------------- results
 
 
+class RiskCell(QTableWidgetItem):
+    """Looks up its colour when it is drawn, so that it is right after switching to dark."""
+
+    def data(self, role: int) -> object:
+        if role == Qt.ItemDataRole.ForegroundRole:
+            colours = theme.colours()
+            return QBrush(QColor(colours.danger if self.text() == "High" else colours.warn))
+        return super().data(role)
+
+
 class ResultsPage(Page):
     def __init__(self, window: MainWindow):
         super().__init__("Results")
         self.window_ = window
+        self.name, self.progress = "", Progress()
+        self.lost: dict[str, int] = {}  # drive taken out: threats that were still on it
         self.notice = label(name="notice", wrap=True)
         self.notice.hide()
         self.body.addWidget(self.notice)
+        self.drive = FoundOnDrive(window)
+        self.body.addWidget(self.drive)
 
         self.threat_area = QWidget()
         area = QVBoxLayout(self.threat_area)
@@ -329,8 +352,8 @@ class ResultsPage(Page):
         self.body.addWidget(self.filler, 1)
 
     def show_result(self, name: str, p: Progress, threats: list[Threat]) -> None:
-        self.notice.hide()
         self.name, self.progress = name, p
+        self.say("")
         self._summarise(p)
         threats.sort(key=lambda t: (t.severity != "High", t.path.lower()))
         self.show_threats(threats)
@@ -338,8 +361,7 @@ class ResultsPage(Page):
     def show_threats(self, threats: list[Threat]) -> None:
         rows = []
         for t in threats:
-            risk = QTableWidgetItem(t.severity)
-            risk.setForeground(QColor(theme.DANGER if t.severity == "High" else theme.WARN))
+            risk = RiskCell(t.severity)
             rows.append((t, (t.name, risk, t.title, paths.shown(os.path.dirname(t.path)))))
         self.table.fill(rows)
         self.threat_area.setVisible(bool(threats))
@@ -357,17 +379,25 @@ class ResultsPage(Page):
                 "Nothing has been changed. Tick the files you want to deal with. "
                 "If you are not sure, quarantine is the safe choice."
             )
+        elif self.lost:
+            self.title.setText("Drive taken out")
+            self.subtitle.setText("Plug it in again to scan it once more.")
         elif p.threats:
             self.title.setText("All threats dealt with")
             self.subtitle.setText("Every file from this scan's list has been handled.")
         else:
-            early = p.cancelled or p.error
+            early = p.partial
             self.title.setText("No threats found so far" if early else "No threats found")
             self.subtitle.setText(
                 "The scan did not cover everything."
                 if early
                 else "Nothing matched the known malware list or the detection rules."
             )
+
+    def drive_taken_out(self, title: str, left: list[Threat], count: int) -> None:
+        self.lost[title] = self.lost.get(title, 0) + count
+        self.show_threats(left)
+        self.say("")
 
     def _summarise(self, p: Progress) -> None:
         parts = [f"{self.name}: {plural(p.checked, 'file')} checked in {duration(p.seconds)}."]
@@ -426,7 +456,10 @@ class ResultsPage(Page):
 
     def _open_folder(self) -> None:
         if threat := self._current():
-            show_in_folder(threat.path)
+            if self.window_.drives.is_blocked(threat.path):
+                self.say("That drive is blocked. Unblock it first to see its files.")
+            else:
+                show_in_folder(threat.path)
 
     def _ignore(self) -> None:
         if threat := self._current():
@@ -436,8 +469,15 @@ class ResultsPage(Page):
         self.threat_area.setEnabled(not busy)
 
     def say(self, text: str) -> None:
-        self.notice.setText(text)
-        self.notice.setVisible(bool(text))
+        """What was left on a drive that was taken out stays on screen until the next scan."""
+        lines = [text] if text else []
+        for title, count in self.lost.items():
+            lines.append(
+                f"{title} was taken out with {plural(count, 'threat')} still on it. Do not open "
+                "its files on this or another computer before you have dealt with that."
+            )
+        self.notice.setText("\n".join(lines))
+        self.notice.setVisible(bool(lines))
 
 
 # ---------------------------------------------------------- other screens
@@ -751,6 +791,7 @@ class MainWindow(QMainWindow):
     def __init__(self, engine: Engine):
         super().__init__()
         self.engine = engine
+        theme.use(engine.settings.get("appearance"))
         self.watcher: FolderWatcher | None = None
         self._arrivals: list[Threat] = []
         self.update_ready: Update | None = None  # downloaded, installed when ClearScan closes
@@ -765,9 +806,14 @@ class MainWindow(QMainWindow):
         self.finished = False  # closed for good, so late results have nowhere to go
         self.job: ScanJob | None = None
         self.scan_name = ""
+        self.scanning_drive: Drive | None = None  # set while an external drive is scanned
+        self._taken_out: list[Drive] = []  # during the running scan
+        self._set_aside: list[Threat] = []  # known threats that the running scan checks again
+        self._resident = False  # opened by the user or with Windows, not just for a weekly scan
         self.found: list[Threat] = []
         self.setWindowTitle(APP_NAME)
-        self.resize(1080, 740)
+        room = QApplication.primaryScreen().availableGeometry().height() - 40  # the title bar
+        self.resize(1080, max(620, min(820, room)))
         self.setMinimumSize(900, 620)
 
         self.home = HomePage(self)
@@ -776,6 +822,7 @@ class MainWindow(QMainWindow):
         self.scan_stack = QStackedWidget()
         for page in (self.home, self.scan, self.results):
             self.scan_stack.addWidget(page)
+        self.drives = DrivesPage(self)
         self.quarantine_page = QuarantinePage(self)
         self.exclusions = ExclusionsPage(self)
         self.updates = UpdatesPage(self)
@@ -795,6 +842,7 @@ class MainWindow(QMainWindow):
         for index, (name, page) in enumerate(
             (
                 ("Dashboard", self.scan_stack),
+                ("Drives", self.drives),
                 ("Quarantine", self.quarantine_page),
                 ("Exclusions", self.exclusions),
                 ("Malware list", self.updates),
@@ -838,6 +886,13 @@ class MainWindow(QMainWindow):
         )
         self.tray.messageClicked.connect(self.bring_forward)
 
+        self.panel = ScanPanel(
+            self.bring_forward,
+            self.stop_scan,
+            lambda place: engine.save_setting("panel_position", place),
+            engine.settings.get("panel_position"),
+        )
+
         self.hourly = QTimer(self)
         self.hourly.setInterval(60 * 60 * 1000)
         self.hourly.timeout.connect(self.update_if_due)
@@ -853,9 +908,26 @@ class MainWindow(QMainWindow):
         self.guard.start()
         if engine.settings.get("watch_downloads") and (problem := self._start_watching()):
             engine.history.write("NOT WATCHING", problem)
+        self._update_tray()
+        self.drives.start()
         self.open_page(0)
 
     # --------------------------------------------- watching, tray, updates
+
+    @property
+    def background(self) -> bool:
+        """Whether there is something to do while the window is closed."""
+        return self.watcher is not None or self.drives.automatic
+
+    def _update_tray(self) -> None:
+        self.tray.setVisible(self.background)  # if the taskbar is not ready yet, Qt adds it later
+
+    def set_scan_drives(self, on: bool) -> None:
+        self.engine.save_setting("scan_drives", on)
+        self.engine.history.write("SETTING", f"Scan drives when plugged in: {'on' if on else 'off'}")
+        if not on:
+            self.drives.waiting.clear()
+        self._update_tray()
 
     def _start_watching(self) -> str:
         """Returns what went wrong, or "" if nothing did."""
@@ -870,8 +942,7 @@ class MainWindow(QMainWindow):
         if not watcher.running:
             return watcher.problem or "The Downloads folder could not be watched."
         self.watcher = watcher
-        if QSystemTrayIcon.isSystemTrayAvailable():
-            self.tray.show()
+        self._update_tray()
         return ""
 
     def _check_watcher(self) -> None:
@@ -886,8 +957,9 @@ class MainWindow(QMainWindow):
             self.tray.showMessage(
                 "Downloads is no longer watched", problem, QSystemTrayIcon.MessageIcon.Warning
             )
-            self.bring_forward()  # without the watcher, nothing else would bring it back
-            self.tray.hide()
+            if not self.background:
+                self.bring_forward()  # nothing else would bring it back
+            self._update_tray()
             self.home.refresh()
 
     def set_watching(self, on: bool) -> str:
@@ -897,7 +969,7 @@ class MainWindow(QMainWindow):
         elif not on and self.watcher:
             self.watcher.stop()
             self.watcher = None
-            self.tray.hide()
+            self._update_tray()
         self.engine.save_setting("watch_downloads", on)
         self.engine.history.write("SETTING", f"Check new files in Downloads: {'on' if on else 'off'}")
         return ""
@@ -913,8 +985,7 @@ class MainWindow(QMainWindow):
 
     def _show_arrivals(self) -> None:
         """List newly arrived threats next to any the user has not dealt with yet."""
-        busy = self.job is not None or not self.results.threat_area.isEnabled()
-        if busy or not self._arrivals:
+        if not self.is_free() or not self._arrivals:
             return
         fresh = {t.path for t in self._arrivals}
         self.found = [t for t in self.found if t.path not in fresh] + self._arrivals
@@ -968,9 +1039,9 @@ class MainWindow(QMainWindow):
                 self.update_ready = update
                 self.engine.history.write("APP UPDATE", f"Version {update.version} downloaded")
                 self.home.show_update(update)
-                say(f"Version {update.version} is ready. It is installed when you close ClearScan.")
+                say(f"Version {update.version} is ready. It is installed when you quit ClearScan.")
             else:
-                say(f"Version {update.version} is ready. It is installed when you close ClearScan.")
+                say(f"Version {update.version} is ready. It is installed when you quit ClearScan.")
 
         in_background(self, work, done, online=True)
 
@@ -1001,6 +1072,7 @@ class MainWindow(QMainWindow):
 
     def bring_forward(self) -> None:
         self._quiet = False
+        self._resident = True
         self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
         self.show()
         self.raise_()
@@ -1011,8 +1083,9 @@ class MainWindow(QMainWindow):
         quiet, quick = "--tray" in args, "--quick" in args
         given = [a for a in args if not a.startswith("--")]
         targets = [paths.absolute(a) for a in given if os.path.exists(paths.io_path(a))]
-        if not quiet or not (quick or self.watcher):
+        if not quiet or not (quick or self.background):
             self.bring_forward()
+        self._resident |= not quick
         if targets:
             self._queued += targets
             self.collect.start()  # more may follow in a moment
@@ -1046,6 +1119,52 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------- scans
 
+    @property
+    def out_of_sight(self) -> bool:
+        return self.isMinimized() or not self.isVisible()
+
+    def is_free(self) -> bool:
+        """No scan is running, and no files are being moved or deleted."""
+        return self.job is None and self.results.threat_area.isEnabled()
+
+    def scan_drive(self, drive: Drive, asked: bool) -> None:
+        """Sticks and cards are always read in full, because ClearScan cannot know what another
+        computer did to them. Large disks would take hours every time."""
+        name = f"Drive Scan ({drive.title})"
+        job = self.engine.new_scan(name, [drive.root], afresh=drive.kind != "USB disk")
+        self._quiet = False
+        self.scanning_drive = drive
+        self._begin(name, job, self.found, stay=not asked)
+
+    def scans_in(self, roots: set[str]) -> bool:
+        """Whether the running scan reads files on one of these drives."""
+        return self.job is not None and any(root_of(t) in roots for t in self.job.targets)
+
+    def drive_gone(self, drive: Drive) -> None:
+        if self.job:
+            self._taken_out.append(drive)  # the scan may still report threats on it
+            if self.scanning_drive == drive:
+                self.job.cancel()
+        self._forget_threats_on(drive)
+
+    def _forget_threats_on(self, drive: Drive) -> None:
+        """What was found on a drive that is gone can no longer be dealt with."""
+        left = [t for t in self.found if root_of(t.path) != drive.root]
+        if count := len(self.found) - len(left):
+            self.found = left
+            self.results.drive_taken_out(drive.title, left, count)
+
+    def _drive_scanned(self, drive: Drive, p: Progress) -> None:
+        self.drives.scan_finished(drive, p)
+        if self._new:
+            self.bring_forward()
+            self.open_page(0)
+        elif (self.out_of_sight or not self.isActiveWindow()) and not p.cancelled:
+            checked = f"{plural(p.checked, 'file')} checked."
+            self.tray.showMessage(
+                f"{drive.title}: {'scan incomplete' if p.partial else 'no threats found'}", checked
+            )
+
     def quick_scan(self) -> None:
         self.start_scan("Quick Scan", paths.quick_scan_targets())
 
@@ -1054,7 +1173,9 @@ class MainWindow(QMainWindow):
 
     def custom_scan(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Choose a folder to scan")
-        if folder:
+        if folder and self.job is not None:  # a drive was plugged in while the question was open
+            self._queued.append(os.path.normpath(folder))
+        elif folder:
             self.start_scan("Custom Folder Scan", [os.path.normpath(folder)])
 
     def start_scan(self, name: str, targets: list[str], keep: bool = False) -> None:
@@ -1064,7 +1185,7 @@ class MainWindow(QMainWindow):
         if not targets:
             tell(self, "Nothing to scan", "None of those folders exist on this computer.")
             return
-        self._begin(name, self.engine.new_scan(name, targets), self.found if keep else [])
+        self._begin(name, self.engine.new_scan(name, targets), self.found if keep else None)
 
     def startup_scan(self) -> None:
         self.home.startup.setEnabled(False)
@@ -1077,16 +1198,32 @@ class MainWindow(QMainWindow):
                 tell(self, "Startup Scan", "The list of programs could not be read.", str(error))
             elif self.job is None:
                 self._begin("Startup Scan", job)
+            else:
+                self._queued += job.targets  # a drive was plugged in meanwhile
 
         in_background(self, lambda: self.engine.new_startup_scan("Startup Scan"), done)
 
-    def _begin(self, name: str, job: ScanJob, older: list[Threat] | None = None) -> None:
-        again = {paths.norm(t) for t in job.targets}
-        self.found = [t for t in older or [] if paths.norm(t.path) not in again]
+    def _begin(
+        self, name: str, job: ScanJob, older: list[Threat] | None = None, stay: bool = False
+    ) -> None:
+        """older: threats to go on listing. Those on a connected external drive always are, since
+        the drive stays blocked because of them. stay: do not pull the user away from the page
+        that is open."""
+        if older is None:
+            older = [t for t in self.found if root_of(t.path) in self.drives.states]
+        again = [paths.norm(t) for t in job.targets]
+        self.found, self._set_aside = [], []
+        for t in older:
+            checked_again = any(paths.is_inside(paths.norm(t.path), a) for a in again)
+            (self._set_aside if checked_again else self.found).append(t)
+        self._taken_out = []
+        self.results.lost.clear()
         self.scan_name, self.job, self._new = name, job, []
         self.scan.begin(name)
+        self.panel.begin(name)
         self.scan_stack.setCurrentWidget(self.scan)
-        self.open_page(0)
+        if not stay:
+            self.open_page(0)
         self.job.start()
         self.timer.start()
 
@@ -1094,6 +1231,7 @@ class MainWindow(QMainWindow):
         if self.job:
             self.scan.stop.setEnabled(False)
             self.scan.stop.setText("Stopping…")
+            self.panel.stopping()
             self.job.cancel()
 
     def _collect(self) -> None:
@@ -1107,22 +1245,36 @@ class MainWindow(QMainWindow):
         p = self.job.progress()  # read before collecting, so no late threat is missed
         self._collect()
         self.scan.update_from(p)
+        self.panel.update_from(p, self.out_of_sight and not self._quiet)
         if p.finished:
             self.timer.stop()
             self.job = None
+            drive, self.scanning_drive = self.scanning_drive, None
             self.engine.record_scan(self.scan_name, p, self._new)
+            if p.partial:  # it may not have got to these
+                listed = {paths.norm(t.path) for t in self.found}
+                self.found += [t for t in self._set_aside if paths.norm(t.path) not in listed]
+            self._set_aside = []
             self.results.show_result(self.scan_name, p, self.found)
+            for gone in self._taken_out:
+                if gone.root not in self.drives.states:
+                    self._forget_threats_on(gone)
             self.scan_stack.setCurrentWidget(self.results)
+            quiet, self._quiet = self._quiet, False
+            news = bool(self._new or self._arrivals)
+            if drive:
+                self._drive_scanned(drive, p)
             self._show_arrivals()
             if self._queued:
                 self.collect.start()
-            if self._quiet:
-                if self.found:
-                    self.bring_forward()
-                elif not self.watcher:
-                    self.leave()
-                return
-            QApplication.alert(self)
+            self.drives.scan_next()
+            self.drives.refresh()
+            if not quiet:
+                QApplication.alert(self)
+            elif news:
+                self.bring_forward()
+            elif self.job is None and not self.watcher and not self._resident:
+                self.leave()
 
     def make_test_files(self) -> None:
         if not confirm(
@@ -1149,7 +1301,7 @@ class MainWindow(QMainWindow):
         chosen = self.results.table.checked()
         if chosen:
             self._act(
-                lambda: self.engine.quarantine(chosen), "moved to quarantine", "quarantined"
+                chosen, lambda: self.engine.quarantine(chosen), "moved to quarantine", "quarantined"
             )
 
     def delete_selected(self) -> None:
@@ -1157,21 +1309,30 @@ class MainWindow(QMainWindow):
         if chosen and confirm_delete(
             self, [f"{t.name} (the whole file)" if t.inside else t.name for t in chosen]
         ):
-            self._act(lambda: self.engine.delete(chosen), "permanently deleted", "deleted")
+            self._act(
+                chosen, lambda: self.engine.delete(chosen), "permanently deleted", "deleted"
+            )
 
-    def _act(self, work, success: str, verb: str) -> None:
+    def _act(self, chosen: list[Threat], work, success: str, verb: str) -> None:
+        if self.drives.is_busy(chosen):
+            self.results.say("One moment, the drive is being blocked or ejected. Then try again.")
+            return
         self.results.set_busy(True)
         self.results.say("Working…")
+        work, after = self.drives.with_access(chosen, work)
 
         def done(outcome: Outcome | None, error: Exception | None) -> None:
             self.results.set_busy(False)
             self.results.say("")
+            after()
             if outcome:
                 self._drop(outcome.done)
                 if outcome.done:
                     self.results.say(f"{plural(len(outcome.done), 'file')} {success}.")
+            self.drives.refresh()
             report_problems(self, outcome, error, verb)
             self._show_arrivals()
+            self.drives.scan_next()
 
         in_background(self, work, done)
 
@@ -1191,20 +1352,39 @@ class MainWindow(QMainWindow):
     def _drop(self, handled: list[Threat]) -> None:
         self.found = [t for t in self.found if t not in handled]
         self.results.show_threats(self.found)
+        self.drives.threats_changed()
 
     # ------------------------------------------------------------ closing
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt name
         shutting_down = QApplication.instance().isSavingSession()
-        if self.watcher and self.tray.isVisible() and not self._leaving and not shutting_down:
+        tray = self.tray.isVisible() and QSystemTrayIcon.isSystemTrayAvailable()
+        if self.background and tray and not self._leaving and not shutting_down:
             event.ignore()
             self.hide()
             if not self.engine.settings.get("tray_explained"):
                 self.engine.save_setting("tray_explained", True)
                 self.tray.showMessage(
-                    "ClearScan is still watching Downloads",
-                    "Right-click this icon to quit. You can change this under Settings.",
+                    "ClearScan is still running",
+                    f"It checks {'Downloads and ' if self.watcher else ''}drives you plug in. "
+                    "Right-click this icon to quit. You can change this under Settings."
+                    if self.drives.automatic
+                    else "It watches Downloads. Right-click this icon to quit. You can change this "
+                    "under Settings.",
                 )
+            return
+        infected = self.drives.blocked_with_threats()
+        if infected and not shutting_down and not confirm(
+            self,
+            "Blocked drive",
+            f"Quit and unblock {infected}?",
+            "There are still threats on it, and the block ends when ClearScan quits. It is safer "
+            "to eject the drive or quarantine the files first.",
+            "Quit and unblock",
+            danger=True,
+        ):
+            event.ignore()
+            self._leaving, self.restart_exe = False, None
             return
         if self.job is not None:
             if not shutting_down and not confirm(
@@ -1229,10 +1409,12 @@ class MainWindow(QMainWindow):
         if self.watcher:
             self.watcher.stop()
             self.watcher = None
+        self.panel.hide()
         self.tray.hide()
         visible = self.isVisible()
         self.hide()
         QThreadPool.globalInstance().waitForDone()  # never quit halfway through moving a file
+        self.drives.close_all()
         self._install_update(visible)
         self.finished = True
         event.accept()
@@ -1256,8 +1438,8 @@ def build_app() -> QApplication:
     app = QApplication.instance() or QApplication(sys.argv[:1])
     tidy_memory_on_this_thread(app)
     app.setStyle("Fusion")
-    app.setPalette(theme.palette())
-    app.setStyleSheet(theme.STYLE)
+    theme.follow_windows()
+    theme.use("system")  # until the main window has read the settings
     app.setApplicationName(APP_NAME)
     app.setQuitOnLastWindowClosed(False)  # the window may be hidden while watching Downloads
     app.setWindowIcon(QIcon(str(paths.resource_dir() / "assets" / "clearscan.ico")))

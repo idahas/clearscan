@@ -9,7 +9,6 @@ ClearScan.exe --selftest out.txt   check the build without opening a window
 
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 

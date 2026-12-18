@@ -20,7 +20,7 @@ from PyQt6.QtCore import QPoint, Qt  # noqa: E402
 from PyQt6.QtTest import QTest  # noqa: E402
 from PyQt6.QtWidgets import QCheckBox, QPushButton  # noqa: E402
 
-from clearscan import paths, testfiles  # noqa: E402
+from clearscan import drives, paths, testfiles  # noqa: E402
 from clearscan.app import Engine  # noqa: E402
 from clearscan.hashdb import FeedError  # noqa: E402
 from clearscan.inventory import Item  # noqa: E402
@@ -49,6 +49,14 @@ def shot(window, name):
         window.grab().save(str(Path(folder) / f"{name}.png"))
 
 
+class NoDrives:
+    def __init__(self, known, added, removed, held): ...
+
+    def start(self): ...
+
+    def stop(self): ...
+
+
 @pytest.fixture(scope="session")
 def app():
     return ui.build_app()  # must stay referenced, or Qt shuts down mid-test
@@ -58,6 +66,7 @@ def app():
 def window(app, tmp_path, monkeypatch):
     monkeypatch.setenv("CLEARSCAN_DATA", str(tmp_path / "state"))
     paths.data_dir.cache_clear()
+    monkeypatch.setattr(drives, "DriveWatcher", NoDrives)  # not the sticks in this computer
     engine = Engine()
     w = ui.MainWindow(engine)
     w.questions = []
@@ -142,7 +151,7 @@ def test_quarantine_delete_and_restore(window, samples):
     assert [p.name for p in samples.iterdir()] == ["5 clean file.txt"]
     shot(window, "4-all-handled")
 
-    click(window.nav.button(1))
+    click(window.nav.button(2))
     q = window.quarantine_page
     assert q.table.rowCount() == 1
     shot(window, "5-quarantine")
@@ -155,7 +164,7 @@ def test_quarantine_delete_and_restore(window, samples):
     assert r.title.text() == "No threats found"
     assert "1 are on your exclusion list" in r.summary.text()
     shot(window, "6-clean")
-    for number, name in ((2, "7-exclusions"), (3, "8-malware-list"), (4, "9-history"), (5, "10-settings")):
+    for number, name in ((3, "7-exclusions"), (4, "8-malware-list"), (5, "9-history"), (6, "10-settings")):
         click(window.nav.button(number))
         shot(window, name)
     log = window.history.text.toPlainText()
@@ -171,7 +180,7 @@ def test_controls_work_for_screen_readers(window, samples):
     tick(window, 0)
     r.table.item(0, 0).setCheckState(Qt.CheckState.Unchecked)
     assert len(r.table.checked()) == 3 and not r.select_all.isChecked()
-    window.nav.button(4).toggle()
+    window.nav.button(5).toggle()
     assert window.pages.currentWidget() is window.history
 
 
@@ -227,7 +236,7 @@ def test_stop_button(window, tmp_path, monkeypatch):
 
 
 def test_update_messages(window, tmp_path, monkeypatch):
-    click(window.nav.button(3))
+    click(window.nav.button(4))
     u = window.updates
     u.key.setText("not a key!")
     click(u.update_now)

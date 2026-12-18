@@ -29,7 +29,7 @@ def run(report: Path) -> int:
     try:
         with tempfile.TemporaryDirectory(prefix="clearscan-selftest-") as temp:
             os.environ["CLEARSCAN_DATA"] = str(Path(temp) / "state")
-            from . import inventory, paths, signatures, testfiles, updater
+            from . import drives, inventory, paths, signatures, testfiles, updater
             from .app import Engine
 
             engine = Engine()
@@ -40,6 +40,8 @@ def run(report: Path) -> int:
                       engine.rules.community_count > 1000 and not engine.rules.problems)
                 check("updates are signed with a known key", updater.public_key() is not None)
                 check("secure connections are possible", secure_connections())
+                check("pictures are included",
+                      (paths.resource_dir() / "data" / "tick.png").is_file())
                 eicar = testfiles.eicar()
                 digest = hashlib.sha256(eicar).hexdigest()
                 found = engine.detector.judge("eicar.txt", digest, len(eicar), eicar)
@@ -65,6 +67,8 @@ def run(report: Path) -> int:
                       or not paths.IS_WINDOWS)
                 check("startup and running programs are listed",
                       bool(inventory.running_programs()) or not paths.IS_WINDOWS)
+                check("external drives can be recognised",
+                      not paths.IS_WINDOWS or drives.can_look())
                 check("quarantine", not engine.quarantine(first).failed
                       and not os.path.exists(first[0].path))
                 check("restore", not engine.restore(engine.vault.items(), True).failed
