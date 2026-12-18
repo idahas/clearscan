@@ -19,6 +19,9 @@ if not errorlevel 1 (
     .venv\Scripts\python.exe -m pip install -r requirements.txt || goto failed
 )
 
+rem Only Windows itself may be on the PATH. PyInstaller also looks there for libraries, and would
+rem pack those of other programs, such as an OpenSSL from Git that does not match Python's.
+set "PATH=%SystemRoot%\System32;%SystemRoot%"
 .venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --windowed --noupx --name ClearScan --icon assets\clearscan.ico --version-file assets\version_info.txt --runtime-hook tools\safe_start.py --add-data "data;data" --add-data "assets\clearscan.ico;assets" main.py || goto failed
 
 echo.

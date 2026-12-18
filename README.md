@@ -105,7 +105,8 @@ Deleting `ClearScan_Data` also deletes everything in quarantine.
 
 On Windows, run `build.bat`. It needs [uv](https://docs.astral.sh/uv/) or Python 3.13 (3.14 does
 not work yet, because `yara-python` has no Windows build for it). The result is
-`dist\ClearScan.exe`. The command it runs, after installing `requirements.txt`:
+`dist\ClearScan.exe`. The command it runs, after installing `requirements.txt` and leaving only
+Windows on the `PATH` (otherwise PyInstaller may pack libraries of other programs):
 
 ```
 python -m PyInstaller --noconfirm --clean --onefile --windowed --noupx --name ClearScan --icon assets\clearscan.ico --version-file assets\version_info.txt --runtime-hook tools\safe_start.py --add-data "data;data" --add-data "assets\clearscan.ico;assets" main.py
@@ -125,7 +126,7 @@ Run the tests: `python -m pytest tests`
 ## Publishing a new version
 
 1. Raise the version in `clearscan/__init__.py` and `assets/version_info.txt`.
-2. Run `build.bat`.
+2. Run `build.bat`, then `dist\ClearScan.exe --selftest report.txt` and read the report.
 3. Run `.venv\Scripts\python tools\release.py make "What is new"`. This signs the .exe and fills
    `release`.
 4. Commit everything and push to main. Installed copies pick it up within the hour.

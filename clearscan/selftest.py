@@ -13,6 +13,13 @@ import traceback
 from pathlib import Path
 
 
+def secure_connections() -> bool:
+    """Without going online. Fails if the build contains the wrong OpenSSL."""
+    import ssl
+
+    return ssl.create_default_context().cert_store_stats()["x509_ca"] > 0
+
+
 def run(report: Path) -> int:
     lines: list[str] = []
 
@@ -32,6 +39,7 @@ def run(report: Path) -> int:
                 check("community rules are loaded",
                       engine.rules.community_count > 1000 and not engine.rules.problems)
                 check("updates are signed with a known key", updater.public_key() is not None)
+                check("secure connections are possible", secure_connections())
                 eicar = testfiles.eicar()
                 digest = hashlib.sha256(eicar).hexdigest()
                 found = engine.detector.judge("eicar.txt", digest, len(eicar), eicar)

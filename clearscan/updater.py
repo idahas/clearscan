@@ -100,6 +100,10 @@ def read_manifest(raw: bytes, key: Ed25519PublicKey) -> Update:
     return update
 
 
+def _unreachable(exc: OSError) -> UpdateError:
+    return UpdateError(f"The update server could not be reached: {getattr(exc, 'reason', exc)}.")
+
+
 def _open(name: str):
     request = urllib.request.Request(
         SOURCE + name, headers={"User-Agent": "ClearScan", "Cache-Control": "no-cache"}
@@ -108,8 +112,8 @@ def _open(name: str):
         return urllib.request.urlopen(request, timeout=TIMEOUT)
     except urllib.error.HTTPError as exc:
         raise UpdateError(f"The update server answered with error {exc.code}.") from None
-    except OSError:
-        raise UpdateError("The update server could not be reached.") from None
+    except OSError as exc:
+        raise _unreachable(exc) from None
 
 
 def find() -> Update | None:
@@ -120,8 +124,8 @@ def find() -> Update | None:
     try:
         with _open(MANIFEST) as response:
             raw = response.read(64 * 1024)
-    except OSError:
-        raise UpdateError("The update server could not be reached.") from None
+    except OSError as exc:
+        raise _unreachable(exc) from None
     update = read_manifest(raw, key)
     return update if version_key(update.version) > version_key(__version__) else None
 
