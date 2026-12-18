@@ -85,9 +85,9 @@ def test_quarantine_opens_the_drive_only_for_that(window, stick, monkeypatch):  
     during = []
     real = window.engine.quarantine
 
-    def quarantine(chosen):
+    def quarantine(*args):
         during.append(set(FakeBlock.active))
-        return real(chosen)
+        return real(*args)
 
     monkeypatch.setattr(window.engine, "quarantine", quarantine)
     r = window.results

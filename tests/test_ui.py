@@ -78,6 +78,8 @@ def window(app, tmp_path, monkeypatch):
 
     w.told = []
     monkeypatch.setattr(ui, "confirm", ask)
+    monkeypatch.setattr("clearscan.app.cleanup.find", lambda files: {})  # see test_cleanup_ui.py
+    monkeypatch.setattr("clearscan.app.lists.find", lambda folder: None)  # no internet in tests
     monkeypatch.setattr(ui, "tell", lambda p, title, text, detail="": w.told.append((text, detail)))
     w.show()
     yield w
@@ -131,6 +133,7 @@ def test_nothing_is_touched_until_confirmed(window, samples):
     shot(window, "3-results")
     window.answer = False
     click(r.delete)
+    until(lambda: window.questions)
     assert "Are you sure" in window.questions[-1]
     assert sorted(p.name for p in samples.iterdir()) == before
 

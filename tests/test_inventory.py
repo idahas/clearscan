@@ -356,3 +356,40 @@ def test_no_handles_are_left_open():
     for _ in range(3):
         inventory.running_programs(), inventory.startup_items()
     assert handles() - before < 20  # hundreds of processes were opened
+
+
+# ---------------------------------------------------------- places, for cleanup
+
+
+def test_entries_know_where_they_are(registry):
+    run = inventory.CURRENT_VERSION + r"\Run"
+    registry[USER, run] = {"a": "!a.exe"}
+    registry[MACHINE, inventory.NT_VERSION + r"\Winlogon"] = {"Shell": "explorer.exe"}
+    assert [e.place for e in inventory._run_keys()] == [
+        ("registry", USER, str(view), run, "a") for view in inventory.VIEWS
+    ]
+    assert {e.place for e in inventory._winlogon()} == {()}
+    definitions = dict(inventory.task_definitions(TASKS))
+    digest = inventory.task_digest(definitions[r"\Folder\Updater"])
+    places = [e.place for e in inventory.read_tasks(TASKS) if e.place]
+    assert places == [("task", r"\Folder\Updater", "2", digest)] * 2
+
+
+@windows_only
+def test_live_task_list_is_exact():
+    text = inventory.exact_task_list()
+    assert ("\r" in text) is False
+    tasks = inventory.task_definitions(text)
+    assert len(tasks) > 5
+    assert (tasks == inventory.task_definitions(inventory.exact_task_list())) is True
+
+
+@windows_only
+def test_task_list_falls_back_to_the_simple_way(monkeypatch):
+    def run(command, **_options):
+        done = isinstance(command, list)
+        return subprocess.CompletedProcess(command, int(not done), b"<Tasks>old" if done else b"")
+
+    monkeypatch.setattr(inventory.subprocess, "run", run)
+    assert inventory.exact_task_list() == ""
+    assert inventory._task_list() == "<Tasks>old"

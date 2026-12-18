@@ -17,7 +17,7 @@ import re
 import stat
 import struct
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
@@ -26,7 +26,7 @@ from typing import BinaryIO
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from . import paths
+from . import paths, system_files
 from .whitelist import read_json, write_json
 
 MAGIC = b"CLRSCAN1"
@@ -62,11 +62,18 @@ def _explain(exc: OSError) -> str:
     return f"The file could not be processed ({exc.strerror or exc})."
 
 
-def _check_removable(path: str) -> None:
-    if paths.is_protected(path):
+def check_removable(path: str, for_good: bool = False) -> None:
+    if not os.path.lexists(paths.io_path(path)):
+        raise ActionError(_explain(FileNotFoundError()))
+    if system_files.is_part_of_windows(path):
         raise ActionError(
-            "This file is part of the operating system. ClearScan will not remove it, because "
-            "a mistake could stop your computer from starting."
+            "This file is, or may be, part of the operating system. ClearScan will not remove it, "
+            "because a mistake could stop your computer from starting."
+        )
+    if for_good and paths.is_protected(path):  # a stranger among the files of Windows
+        raise ActionError(
+            "This file is in the Windows folder. Quarantine it instead, so that you can undo it if "
+            "something stops working. You can delete it from quarantine later."
         )
     if os.path.islink(paths.io_path(path)):
         raise ActionError("This is now a link to another file, so it was left alone.")
@@ -92,9 +99,17 @@ def _hash_file(path: str) -> str:
 CHANGED = "The file has changed since the scan, so it was left alone. Please scan again."
 
 
+def check_unchanged(path: str, sha256: str) -> None:
+    try:
+        if _hash_file(path) != sha256:
+            raise ActionError(CHANGED)
+    except OSError as exc:
+        raise ActionError(_explain(exc)) from exc
+
+
 def delete_permanently(path: str, sha256: str) -> None:
     """Delete a file, but only if it is still the one that was scanned."""
-    _check_removable(path)
+    check_removable(path, for_good=True)
     try:
         if _hash_file(path) != sha256:
             raise ActionError(CHANGED)
@@ -176,7 +191,7 @@ class Vault:
 
     def add(self, path: str, sha256: str, threat: str) -> VaultItem:
         """Encrypt a file into the vault, then remove the original."""
-        _check_removable(path)
+        check_removable(path)
         item_id = uuid.uuid4().hex
         sealed, info = self._files(item_id)
         try:
@@ -201,6 +216,24 @@ class Vault:
                 raise ActionError(_explain(exc)) from exc
             raise
 
+    def _startup_file(self, item: VaultItem) -> Path:
+        # Not .json: earlier versions take every .json here for a quarantined file.
+        return self._files(item.id)[0].with_suffix(".startup")
+
+    def remember_startup(self, item: VaultItem, record: dict) -> None:
+        """Keep a startup entry that is about to be removed, for when the file is restored."""
+        write_json(self._startup_file(item), {"entries": [*self.startup_records(item), record]})
+
+    def startup_records(self, item: VaultItem) -> list[dict]:
+        entries = read_json(self._startup_file(item)).get("entries")
+        return [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
+
+    def forget_startup(self, item: VaultItem) -> None:
+        try:
+            self._startup_file(item).unlink(missing_ok=True)
+        except OSError:
+            pass  # it belongs to nothing any more, so it does no harm
+
     def items(self) -> list[VaultItem]:
         found = []
         for info in self.folder.glob("*.json"):
@@ -212,8 +245,9 @@ class Vault:
                 continue
         return sorted(found, key=lambda i: i.date, reverse=True)
 
-    def restore(self, item: VaultItem) -> str:
-        """Put a file back and return where it went. Never overwrites an existing file."""
+    def restore(self, item: VaultItem, then: Callable[[str], None] = lambda where: None) -> str:
+        """Put a file back and return where it went. Never overwrites an existing file. If then()
+        raises ActionError, the file stays in quarantine."""
         sealed, info = self._files(item.id)
         wanted = Path(item.original_path)
         target, number = wanted, 1
@@ -232,6 +266,11 @@ class Vault:
             if digest.hexdigest() != item.sha256:
                 raise ActionError("This quarantined file is damaged.")
             os.rename(temp, paths.io_path(target))
+            try:
+                then(str(target))
+            except ActionError:
+                os.remove(paths.io_path(target))
+                raise
         except (OSError, ActionError) as exc:
             if os.path.exists(temp):
                 os.remove(temp)
@@ -247,5 +286,6 @@ class Vault:
         try:
             sealed.unlink(missing_ok=True)
             info.unlink(missing_ok=True)
+            self._startup_file(item).unlink(missing_ok=True)
         except OSError as exc:
             raise ActionError(_explain(exc)) from exc

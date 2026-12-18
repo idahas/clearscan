@@ -7,6 +7,7 @@ import gc
 import os
 import subprocess
 import sys
+import threading
 import traceback
 from collections.abc import Callable
 from datetime import datetime
@@ -35,13 +36,16 @@ from PyQt6.QtWidgets import (
 
 from .. import APP_NAME, __version__, paths, updater
 from ..app import Engine, Outcome
+from ..cleanup import Traces
 from ..drives import Drive
 from ..hashdb import FeedError
 from ..history import History
+from ..lists import ListsError, ListsStopped, ListsUnreachable
 from ..scanner import Progress, ScanJob, Threat
 from ..updater import UpdateError
 from ..watcher import FolderWatcher
 from . import theme
+from .cleanup import ask as ask_clean_up
 from .drives import DrivesPage, FoundOnDrive, root_of
 from .floating import ScanPanel
 from .settings import SettingsPage
@@ -538,8 +542,8 @@ class QuarantinePage(Page):
             f"Put {plural(len(items), 'file')} back where it came from?"
             if len(items) == 1
             else f"Put {plural(len(items), 'file')} back where they came from?",
-            f"{name_list(names)}\n\nOnly do this if you trust them. "
-            "ClearScan will ignore them in future scans.",
+            f"{name_list(names)}\n\nOnly do this if you trust them. ClearScan will ignore them in "
+            "future scans. If they started with Windows before, they will do so again.",
             "Restore",
         ):
             self._run(lambda: self.window_.engine.restore(items, True), "restored")
@@ -555,7 +559,9 @@ class QuarantinePage(Page):
         def done(outcome: Outcome | None, error: Exception | None) -> None:
             self.setEnabled(True)
             self.refresh()
-            report_problems(self, outcome, error, verb)
+            report_problems(
+                self, outcome, error, verb, "The files are back, but not everything around them."
+            )
 
         in_background(self, work, done)
 
@@ -614,14 +620,25 @@ class ExclusionsPage(Page):
 class UpdatesPage(Page):
     def __init__(self, window: MainWindow):
         super().__init__(
-            "Malware list", "ClearScan recognises known malware by its fingerprint (SHA-256 hash)."
+            "Malware list",
+            "ClearScan recognises known malware by its fingerprint, and new malware by its tricks.",
         )
         self.window_ = window
+
+        own = Card()
+        head = label("ClearScan's own lists")
+        head.setStyleSheet("font-size: 17px; font-weight: 600;")
+        own.body.addWidget(head)
         self.status = label(wrap=True)
-        self.body.addWidget(self.status)
+        own.body.addWidget(self.status)
+        self.how = label(name="muted", wrap=True)
+        own.body.addWidget(self.how)
+        self.check_lists = button("Check for new lists", self._own_lists, "primary")
+        own.body.addLayout(row(self.check_lists, None))
+        self.body.addWidget(own)
 
         online = Card()
-        head = label("Update from MalwareBazaar")
+        head = label("More from MalwareBazaar")
         head.setStyleSheet("font-size: 17px; font-weight: 600;")
         online.body.addWidget(head)
         online.body.addWidget(
@@ -639,7 +656,7 @@ class UpdatesPage(Page):
         self.key.setEchoMode(QLineEdit.EchoMode.PasswordEchoOnEdit)
         self.key.setText(str(window.engine.settings.get("auth_key", "")))
         self.key.returnPressed.connect(self._online)
-        self.update_now = button("Update now", self._online, "primary")
+        self.update_now = button("Update now", self._online)
         get_key = button("Get a free key", lambda: open_page(KEY_PAGE), "quiet")
         line = QHBoxLayout()
         line.setSpacing(10)
@@ -687,7 +704,34 @@ class UpdatesPage(Page):
         engine = self.window_.engine
         last = engine.settings.get("last_update")
         when = f"Last updated {friendly_time(last)}." if last else "Not updated yet."
-        self.status.setText(f"{engine.hashes.count():,} malware fingerprints on the list. {when}")
+        self.status.setText(
+            f"{engine.hashes.count():,} malware fingerprints and {engine.rules.count:,} detection "
+            f"rules. {when}"
+        )
+        self.how.setText(
+            "New lists are downloaded once a day while ClearScan is open."
+            if engine.settings.get("auto_update", True)
+            else "Automatic updates are switched off under Settings."
+        )
+
+    def _own_lists(self) -> None:
+        def done(added: int | None, error: Exception | None) -> None:
+            self.check_lists.setEnabled(True)
+            if isinstance(error, ListsError):
+                self._say(f"Not updated. {error}")
+            elif error:
+                self._say(f"Not updated. Something went wrong: {error}")
+            elif added is None:
+                self._say("You already have the newest lists.")
+            else:
+                self._say(f"Done. {plural(added, 'new fingerprint')} added.")
+
+        self.check_lists.setEnabled(False)
+        if self.window_.update_lists(done):
+            self._say("Looking for new lists…")
+        else:
+            self.check_lists.setEnabled(True)
+            self._say("New lists are being downloaded right now.")
 
     def _online(self) -> None:
         key = self.key.text()
@@ -770,8 +814,19 @@ def confirm_delete(parent: QWidget, names: list[str]) -> bool:
     )
 
 
+def problem_list(problems: list[tuple[str, str]]) -> str:
+    lines = [f"{paths.shown(name)}\n{why}" for name, why in problems[:6]]
+    if len(problems) > 6:
+        lines.append(f"…and {len(problems) - 6} more, see History.")
+    return "\n\n".join(lines)
+
+
 def report_problems(
-    parent: QWidget, outcome: Outcome | None, error: Exception | None, verb: str
+    parent: QWidget,
+    outcome: Outcome | None,
+    error: Exception | None,
+    verb: str,
+    left: str = "Something that belongs to the removed files is still there.",
 ) -> None:
     if error:
         tell(parent, "Something went wrong", str(error))
@@ -780,7 +835,14 @@ def report_problems(
             parent,
             "Some files were not changed",
             f"{plural(len(outcome.failed), 'file')} could not be {verb}.",
-            "\n\n".join(f"{name}\n{why}" for name, why in outcome.failed[:6]),
+            problem_list(outcome.failed),
+        )
+    if outcome and outcome.leftovers:
+        tell(
+            parent,
+            "Not everything was done",
+            left,
+            problem_list(outcome.leftovers),
         )
 
 
@@ -800,6 +862,8 @@ class MainWindow(QMainWindow):
         self._arrivals: list[Threat] = []
         self.restart_exe: Path | None = None  # set to start again after closing
         self.restart_args: list[str] = []
+        self._updating_lists = False
+        self._stopping = threading.Event()  # tells downloads that ClearScan is closing
         self._queued: list[str] = []  # files and folders handed over by later starts
         self._new: list[Threat] = []  # found by the running scan; self.found can hold older ones
         self._quiet = False  # the weekly scan runs without a window
@@ -998,7 +1062,31 @@ class MainWindow(QMainWindow):
         self.results.show_result("New files in Downloads", result, self.found)
         self.scan_stack.setCurrentWidget(self.results)
 
+    def update_lists(
+        self, then: Callable[[int | None, Exception | None], None] = lambda added, error: None
+    ) -> bool:
+        """Get ClearScan's own lists. False if that is already going on."""
+        if self._updating_lists:
+            return False
+        self._updating_lists = True
+
+        def done(added: int | None, error: Exception | None) -> None:
+            self._updating_lists = False
+            # Without internet this would come back every hour, and nobody needs to know.
+            if error and not isinstance(error, (ListsStopped, ListsUnreachable)):
+                self.engine.history.write("UPDATE FAILED", str(error))
+            self.home.refresh()
+            self.updates.refresh()
+            then(added, error)
+
+        in_background(
+            self, lambda: self.engine.update_lists(self._stopping.is_set), done, online=True
+        )
+        return True
+
     def update_if_due(self) -> None:
+        if self.engine.lists_are_due():
+            self.update_lists()
         if not self.engine.update_is_due():
             return
 
@@ -1049,7 +1137,7 @@ class MainWindow(QMainWindow):
             self.quick_scan()
 
     def _scan_queued(self) -> None:
-        if self._queued and self.job is None:
+        if self._queued and self.is_free():
             targets, self._queued = self._queued, []
             self.start_scan("Custom Scan", targets, keep=True)
 
@@ -1140,6 +1228,9 @@ class MainWindow(QMainWindow):
         if not targets:
             tell(self, "Nothing to scan", "None of those folders exist on this computer.")
             return
+        if not self.is_free():  # a question about files is open, or they are being moved
+            self._queued += targets
+            return
         self._begin(name, self.engine.new_scan(name, targets), self.found if keep else None)
 
     def startup_scan(self) -> None:
@@ -1151,7 +1242,7 @@ class MainWindow(QMainWindow):
             self.home.startup.setText("Check programs")
             if error:
                 tell(self, "Startup Scan", "The list of programs could not be read.", str(error))
-            elif self.job is None:
+            elif self.is_free():
                 self._begin("Startup Scan", job)
             else:
                 self._queued += job.targets  # a drive was plugged in meanwhile
@@ -1253,24 +1344,76 @@ class MainWindow(QMainWindow):
     # ----------------------------------------------------------- threats
 
     def quarantine_selected(self) -> None:
-        chosen = self.results.table.checked()
-        if chosen:
-            self._act(
-                chosen, lambda: self.engine.quarantine(chosen), "moved to quarantine", "quarantined"
-            )
+        self._look_for_traces(delete=False)
 
     def delete_selected(self) -> None:
+        self._look_for_traces(delete=True)
+
+    def _look_for_traces(self, delete: bool) -> None:
+        """Before anything is changed: does one of the files run, or start with Windows?"""
         chosen = self.results.table.checked()
-        if chosen and confirm_delete(
+        if not chosen or self._drive_is_busy(chosen):
+            return
+        self.results.set_busy(True)
+        self.results.say("Checking whether these files are in use…")
+
+        def done(traces: dict[str, Traces] | None, error: Exception | None) -> None:
+            self.results.say("")
+            if error:  # the files can still be removed
+                self.engine.history.write("PROBLEM", f"Looking for traces: {error}")
+            found = {path: t for path, t in (traces or {}).items() if t}
+            # Busy until the answer is there, so that no scan changes the list meanwhile.
+            if not self._decide(chosen, found, delete):
+                self.results.set_busy(False)
+                self._go_on()
+
+        in_background(self, lambda: self.engine.traces(chosen), done)
+
+    def _decide(self, chosen: list[Threat], traces: dict[str, Traces], delete: bool) -> bool:
+        """Ask what is needed and go ahead. False if there is nothing to do."""
+        plan = None
+        if traces:
+            plan = ask_clean_up(self, chosen, traces, delete)
+            if plan is None:
+                return False
+        elif delete and not confirm_delete(
             self, [f"{t.name} (the whole file)" if t.inside else t.name for t in chosen]
         ):
+            return False
+        chosen = [t for t in chosen if t in self.found]  # its drive may have been taken out
+        if not chosen or self.finished:
+            return False
+        if delete:
             self._act(
-                chosen, lambda: self.engine.delete(chosen), "permanently deleted", "deleted"
+                chosen,
+                lambda: self.engine.delete(chosen, traces, plan),
+                "permanently deleted",
+                "deleted",
             )
+        else:
+            self._act(
+                chosen,
+                lambda: self.engine.quarantine(chosen, traces, plan),
+                "moved to quarantine",
+                "quarantined",
+            )
+        return True
+
+    def _go_on(self) -> None:
+        """With what had to wait while files were being dealt with."""
+        self._show_arrivals()
+        self.drives.scan_next()
+        self._scan_queued()
+
+    def _drive_is_busy(self, chosen: list[Threat]) -> bool:
+        busy = self.drives.is_busy(chosen)
+        if busy:
+            self.results.say("One moment, the drive is being blocked or ejected. Then try again.")
+        return busy
 
     def _act(self, chosen: list[Threat], work, success: str, verb: str) -> None:
-        if self.drives.is_busy(chosen):
-            self.results.say("One moment, the drive is being blocked or ejected. Then try again.")
+        if self._drive_is_busy(chosen):
+            self.results.set_busy(False)
             return
         self.results.set_busy(True)
         self.results.say("Working…")
@@ -1286,8 +1429,7 @@ class MainWindow(QMainWindow):
                     self.results.say(f"{plural(len(outcome.done), 'file')} {success}.")
             self.drives.refresh()
             report_problems(self, outcome, error, verb)
-            self._show_arrivals()
-            self.drives.scan_next()
+            self._go_on()
 
         in_background(self, work, done)
 
@@ -1306,6 +1448,7 @@ class MainWindow(QMainWindow):
 
     def _drop(self, handled: list[Threat]) -> None:
         self.found = [t for t in self.found if t not in handled]
+        self._set_aside = [t for t in self._set_aside if t not in handled]
         self.results.show_threats(self.found)
         self.drives.threats_changed()
 
@@ -1367,6 +1510,7 @@ class MainWindow(QMainWindow):
             self.app_updates.failed_to_install(problem)
             return
         self.closing.emit()
+        self._stopping.set()
         self.app_updates.closing()
         if self.watcher:
             self.watcher.stop()
