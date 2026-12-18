@@ -2,13 +2,15 @@
 
 Two sets are compiled separately, because they expect different variables:
   - readable .yar files: our own starter rules (first folder) and the user's (other folders)
-  - community.yar.gz in the first folder, made by tools/update_community_rules.py
+  - community.yar.gz in the first folder, made by tools/update_community_rules.py, or a newer
+    one that was downloaded (see lists.py)
 """
 
 from __future__ import annotations
 
 import gzip
 import hashlib
+import io
 import os
 import re
 import zlib
@@ -22,6 +24,7 @@ from . import paths
 
 MATCH_TIMEOUT = 30  # seconds per file, for each of the two sets
 COMMUNITY_FILE = "community.yar.gz"
+MAX_COMMUNITY = 64 * 1024 * 1024  # unpacked
 HIGH_SCORE = 75  # community rules carry a confidence score from 0 to 100
 TITLE_LENGTH = 90
 DESCRIPTION_LENGTH = 300
@@ -45,6 +48,16 @@ def clean(text: object, limit: int) -> str:
     printable = "".join(c if c.isprintable() else " " for c in str(text))
     line = " ".join(printable.translate({ord("<"): None, ord(">"): None}).split())
     return line if len(line) <= limit else line[: limit - 3].rstrip() + "..."
+
+
+def unpack(packed: bytes, limit: int) -> bytes:
+    """Unpack gzip data, but never more than the limit. Raises OSError, EOFError, zlib.error or
+    ValueError if it is damaged or too large."""
+    with gzip.GzipFile(fileobj=io.BytesIO(packed)) as file:
+        data = file.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("larger than expected when unpacked")
+    return data
 
 
 def _ignore_warning(*_) -> int:
@@ -84,9 +97,12 @@ class Hits(list[RuleHit]):
 
 
 class RuleSet:
-    """Safe to use from several threads: YARA keeps the state of each match separate."""
+    """Safe to use from several threads: YARA keeps the state of each match separate.
 
-    def __init__(self, *folders: Path):
+    community: packed rules to use instead of the community file in the first folder, unless they
+    are broken. uses_given: whether they are in use."""
+
+    def __init__(self, *folders: Path, community: bytes | None = None):
         self.problems: list[str] = []
         fingerprint = hashlib.sha256(FORMAT + yara.__version__.encode())
         sources: dict[str, str] = {}
@@ -109,21 +125,29 @@ class RuleSet:
 
         self._community = None
         self.community_count = 0
-        community = folders[0] / COMMUNITY_FILE
-        if community.exists():
+        self.uses_given = False
+        built_in = folders[0] / COMMUNITY_FILE
+        for given in ((community, None) if community is not None else (None,)):
+            if given is None and (self._community or not built_in.exists()):
+                continue
             try:
-                packed = community.read_bytes()
+                packed = built_in.read_bytes() if given is None else given
                 # As the rules expect: the extension has a dot, and there is no in_system_dir.
-                self._community = yara.compile(
-                    source=gzip.decompress(packed).decode("utf-8"),
+                compiled = yara.compile(
+                    source=unpack(packed, MAX_COMMUNITY).decode("utf-8"),
                     externals={name: "" for name in self._community_externals("")},
                     includes=False,
                 )
-            except (OSError, EOFError, zlib.error, UnicodeDecodeError, yara.Error) as exc:
-                self.problems.append(f"{COMMUNITY_FILE}: {exc}")
+                count = sum(1 for rule in compiled if not rule.is_private)
+                if not count:
+                    raise ValueError("there are no rules in it")
+            except (OSError, EOFError, zlib.error, ValueError, yara.Error) as exc:
+                name = built_in.name if given is None else "downloaded rules"
+                self.problems.append(f"{name}: {exc}")
             else:
-                self.community_count = sum(1 for rule in self._community if not rule.is_private)
-                self.count += self.community_count
+                self._community, self.uses_given = compiled, given is not None
+                self.community_count = count
+                self.count += count
                 fingerprint.update(packed)
         self.version = fingerprint.hexdigest()[:16]
 

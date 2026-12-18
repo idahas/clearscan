@@ -156,7 +156,7 @@ class Detector:
     def check(
         self, path: str, size: int, stop: Callable[[], bool] = _never
     ) -> tuple[str, Threat | None]:
-        generation = self._generation
+        generation, version = self._generation, self.cache.version if self.cache else None
         data = None
         with open(paths.io_path(path), "rb") as file:
             before = fingerprint(file) if self.cache else None
@@ -183,7 +183,7 @@ class Detector:
         if not complete:
             return "locked", None
         if steady and generation == self._generation:
-            self.cache.remember_clean(path, before)
+            self.cache.remember_clean(path, before, version)
         return "scanned", None
 
     def judge(self, path: str, sha256: str, size: int, data: bytes | None) -> Threat | None:

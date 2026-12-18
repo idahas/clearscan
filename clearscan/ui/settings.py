@@ -76,8 +76,9 @@ class SettingsPage(Page):
         self.menu.toggled.connect(lambda on: self._windows("context_menu", on))
         self.auto = self._switch(
             card,
-            "Update the malware list once a day",
-            "Happens while ClearScan is open. Needs your MalwareBazaar key under Malware list.",
+            "Update the malware lists once a day",
+            "Happens while ClearScan is open. Also uses MalwareBazaar if you entered a key under "
+            "Malware list.",
         )
         self.auto.toggled.connect(self._auto_toggled)
 

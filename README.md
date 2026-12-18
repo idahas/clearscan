@@ -24,8 +24,23 @@ your regular antivirus on.
 - To scan files that only an administrator can read, right-click the .exe and choose
   *Run as administrator*. Files that could not be read are counted in the results.
 
-ClearScan never removes files from the Windows folder, because a false alarm there could stop the
-computer from starting. It still reports them.
+ClearScan never removes files that belong to Windows, because a false alarm there could stop the
+computer from starting. It still reports them. Malware likes to hide in a made-up folder inside the
+Windows folder, though: a program there that is not signed, and that Windows did not install, can be
+quarantined. It cannot be deleted directly, so that you can always undo it.
+
+### Cleaning up around a file
+
+Malware that is running cannot be removed, and malware that starts with Windows comes back. Before
+ClearScan quarantines or deletes a file, it looks for both and asks what to do:
+
+- running copies of the program can be stopped;
+- startup entries, shortcuts in the Startup folder and scheduled tasks that start it can be removed.
+  If you restore the file from quarantine, they are put back.
+
+Services, drivers and a few places deep in Windows are shown but not changed, because a mistake
+there can keep you from signing in. Entries that apply to all users need *Run as administrator*. A
+library (.dll) that another program has loaded is not unloaded; restart the computer afterwards.
 
 ### Drives you plug in
 
@@ -59,13 +74,18 @@ Click **Create safe test files** on the dashboard, or run `python make_test_file
 harmless files are made; five should be reported. One of them is EICAR, the standard test file,
 which your regular antivirus will probably remove before ClearScan sees it.
 
-### Updating the malware list
+### Updating the malware lists
 
-The .exe comes with detection rules and a small starter list of known malware. Under
-**Malware list** you can add more:
+ClearScan has its own lists of known malware and of detection rules. While it is open, it looks in
+this repository once a day for newer ones and uses them at once; no key or account is needed. The
+lists are signed by the publisher, like updates of ClearScan itself, and it never goes back to older
+ones. A false alarm can be taken off the lists the same way. Sources and licences are in
+`release/LISTS.md`.
+
+Under **Malware list** you can check for new lists yourself, and add more:
 
 - paste a free MalwareBazaar key from <https://auth.abuse.ch/> and click **Update now**. After
-  that the list refreshes once a day while ClearScan is open.
+  that this list also refreshes once a day while ClearScan is open.
 - import any CSV, JSON, text or zip file that contains SHA-256 hashes.
 
 ### Settings
@@ -78,7 +98,7 @@ The .exe comes with detection rules and a small starter list of known malware. U
 | Start with Windows | off | keeps all this going after a restart |
 | Weekly Quick Scan | off | a scheduled task, Sundays at 12:00 |
 | "Scan with ClearScan" in File Explorer | off | adds an entry to the right-click menu |
-| Update the malware list once a day | on | only does something once you have added a key |
+| Update the malware lists once a day | on | see above |
 | Keep ClearScan up to date | on | see below |
 | Appearance | same as Windows | light, dark, or pure black with bright colours for OLED screens |
 
@@ -115,6 +135,7 @@ folder is read-only).
 | `quarantine\` | encrypted files and the key needed to restore them |
 | `whitelist.json` | exclusions |
 | `rules\` | your own `.yar` files, loaded at start |
+| `lists\` | the newest lists that were downloaded |
 | `checked_files.db` | files found clean earlier, so later scans can skip them |
 | `settings.json` | last scan, and your MalwareBazaar key as plain text |
 
@@ -170,7 +191,22 @@ somewhere safe and never commit it. Without it, copies already in use can no lon
 anyone who has it can send them an update. If you fork ClearScan, create your own key with
 `tools/release.py keygen` and change `SOURCE` in `clearscan/updater.py`.
 
-To refresh the community rules, see `tools/update_community_rules.py`.
+### Publishing new malware lists
+
+Installed copies (2.3.0 or later) can get new malware lists without a new ClearScan.exe:
+
+1. Pull, then run `.venv\Scripts\python tools\publish_lists.py --check` and read the summary.
+2. Run `.venv\Scripts\python tools\publish_lists.py`. It signs the lists with the same key and puts
+   them in `release`.
+3. Commit `release` and push to main.
+
+If a list raises a false alarm, add the hash or the rule to `WITHDRAWN` in that file and publish
+again. Add rules to `FALSE_ALARMS` in `tools/update_community_rules.py` as well.
+
+The lists use hashes from [ESET Research](https://github.com/eset/malware-ioc) (BSD 2-Clause) and
+[Cisco Talos](https://github.com/Cisco-Talos/IOCs) (CC0), and rules from YARA Forge.
+
+To refresh the rules built into the .exe, see `tools/update_community_rules.py`.
 
 ## Code
 
@@ -178,6 +214,7 @@ To refresh the community rules, see `tools/update_community_rules.py`.
 | --- | --- |
 | `clearscan/hashdb.py` | hash database, feed import, MalwareBazaar update |
 | `clearscan/rules.py`, `data/rules/` | YARA rules |
+| `clearscan/lists.py`, `tools/publish_lists.py` | signed updates of the malware lists |
 | `clearscan/scanner.py` | background scanning, decides what is a threat |
 | `clearscan/archives.py` | looks inside archives and Office macros |
 | `clearscan/signatures.py` | verifies digital signatures through Windows |
@@ -187,6 +224,8 @@ To refresh the community rules, see `tools/update_community_rules.py`.
 | `clearscan/drives.py` | notices, blocks and ejects external drives |
 | `clearscan/winsetup.py` | the switches that change Windows |
 | `clearscan/quarantine.py` | encrypt, restore, delete |
+| `clearscan/cleanup.py` | stops programs and removes startup entries |
+| `clearscan/system_files.py` | tells files of Windows from strangers in its folder |
 | `clearscan/updater.py`, `tools/release.py` | signed updates of ClearScan itself |
 | `clearscan/whitelist.py`, `history.py` | exclusions and log |
 | `clearscan/app.py` | connects the parts |

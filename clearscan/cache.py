@@ -175,13 +175,19 @@ class ScanCache:
                 known = rows[0][0] if rows else None
         return known == state
 
-    def remember_clean(self, path: str, fp: Fingerprint) -> None:
-        key = self._key
+    @property
+    def version(self) -> bytes | None:
+        """Which rules and hash list the entries of this moment are for."""
+        return self._key
+
+    def remember_clean(self, path: str, fp: Fingerprint, version: bytes | None = None) -> None:
+        """version: from before the file was checked, in case new lists came in meanwhile."""
+        key = version or self._key
         if key is None:
             return
         name, state = _row(key, path, fp)
         with self._lock:
-            if self._db is None:
+            if self._db is None or key != self._key:
                 return
             self._pending[name] = state
             if len(self._pending) >= BATCH:

@@ -108,6 +108,10 @@ def _unreachable(exc: OSError) -> UpdateError:
     return UpdateError(f"The update server could not be reached: {getattr(exc, 'reason', exc)}.")
 
 
+class NotThere(UpdateError):
+    """The server works, but has no such file."""
+
+
 def _open(name: str):
     request = urllib.request.Request(
         SOURCE + name, headers={"User-Agent": "ClearScan", "Cache-Control": "no-cache"}
@@ -115,7 +119,8 @@ def _open(name: str):
     try:
         return urllib.request.urlopen(request, timeout=TIMEOUT)
     except urllib.error.HTTPError as exc:
-        raise UpdateError(f"The update server answered with error {exc.code}.") from None
+        kind = NotThere if exc.code == 404 else UpdateError
+        raise kind(f"The update server answered with error {exc.code}.") from None
     except OSError as exc:
         raise _unreachable(exc) from None
 

@@ -153,6 +153,32 @@ def test_community_file_in_the_custom_folder_is_not_used(small):
     assert loaded.community_count == 0
 
 
+def test_downloaded_community_file_is_used_instead(small):
+    folder, newer = small(rule("TEST_Old")), gzip.compress(rule("TEST_New").encode())
+    built_in, loaded = RuleSet(folder), RuleSet(folder, community=newer)
+    assert [h.rule for h in loaded.match(b"x", "a")] == ["TEST_New"]
+    assert loaded.uses_given and loaded.problems == []
+    assert not built_in.uses_given
+    assert loaded.version != built_in.version
+    assert RuleSet(small(None, "bare")).community_count == 0
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [b"", b"not gzip", gzip.compress(rule().encode())[:-9], gzip.compress(b"rule {"),
+     gzip.compress(rule().encode() + b"\n" * 100_000)],
+    ids=["empty", "not gzip", "cut off", "bad rule", "bomb"],
+)
+def test_broken_download_falls_back_to_the_built_in_rules(small, monkeypatch, broken):
+    monkeypatch.setattr(rules_module, "MAX_COMMUNITY", 50_000)
+    folder = small(rule("TEST_Old"))
+    loaded = RuleSet(folder, community=broken)
+    assert [h.rule for h in loaded.match(b"x", "a")] == ["TEST_Old"]
+    assert not loaded.uses_given
+    assert len(loaded.problems) == 1 and "downloaded rules" in loaded.problems[0]
+    assert loaded.version == RuleSet(folder).version
+
+
 def test_version_follows_the_rules(small, tmp_path):
     custom = tmp_path / "custom"
     custom.mkdir()
