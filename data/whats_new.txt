@@ -1,6 +1,4 @@
-New in 2.3.1:
-• Fixed: when ClearScan was kept in Downloads, its own new malware list was reported as a threat.
-• ClearScan's own folder is now checked too. Only its own files, exactly as it made them, are left out.
-• Long threat descriptions are shorter and can be scrolled.
+New in 2.3.2:
+• Only one ClearScan opens at a time, even with copies in different folders. Starting another one brings the open window forward. An older version that is still open is named, so you can close it.
 
-New in 2.3.0: malware lists that update by themselves, and clean-up of running and startup programs.
+New in 2.3.1: no false alarm on ClearScan's own new lists, and long descriptions scroll.

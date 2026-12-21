@@ -51,7 +51,7 @@ from .cleanup import ask as ask_clean_up
 from .drives import DrivesPage, FoundOnDrive, root_of
 from .floating import ScanPanel
 from .settings import SettingsPage
-from .single import SingleInstance
+from .single import SingleInstance, older_copy
 from .update import AppUpdates
 from .widgets import (
     Card,
@@ -1630,6 +1630,18 @@ def run_app(args: list[str]) -> int:
         if install_pending(args):
             single.close()
             return 0
+        exe = updater.own_exe()
+        if older := older_copy(updater._old(exe) if exe else None):
+            single.close()
+            version, file = older
+            if "--tray" not in args:
+                QMessageBox.information(
+                    None, APP_NAME,
+                    f"ClearScan {version} is already open, from {paths.shown(str(Path(file).parent))}."
+                    " Close it first: right-click its icon next to the clock and choose Quit. Then"
+                    " start this one again.",
+                )
+            return 1
         engine = Engine()
     except Exception as exc:  # noqa: BLE001 - without this, a windowed .exe would just vanish
         QMessageBox.critical(None, APP_NAME, f"ClearScan could not start.\n\n{exc}")

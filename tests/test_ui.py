@@ -371,7 +371,7 @@ def test_quiet_scan_shows_itself_when_it_finds_something(window, samples, monkey
 
 
 def test_second_start_hands_over(app, tmp_path):
-    first, second = SingleInstance(tmp_path), SingleInstance(tmp_path)
+    first, second = SingleInstance(tmp_path, tmp_path), SingleInstance(tmp_path, tmp_path)
     assert first.hand_over(["--quick"]) == "first"
     got = []
     first.listen(got.append)
@@ -388,7 +388,7 @@ def test_second_start_hands_over(app, tmp_path):
 
 def test_start_while_another_copy_is_closing_or_stuck(app, tmp_path, monkeypatch):
     monkeypatch.setattr("clearscan.ui.single.START_UP", 0.5)
-    first, second = SingleInstance(tmp_path), SingleInstance(tmp_path)
+    first, second = SingleInstance(tmp_path, tmp_path), SingleInstance(tmp_path, tmp_path)
     assert first.hand_over([]) == "first"
     first.listen(lambda args: None)
     first.stop_listening()
@@ -396,6 +396,55 @@ def test_start_while_another_copy_is_closing_or_stuck(app, tmp_path, monkeypatch
     first.close()
     assert second.hand_over([]) == "first"
     second.close()
+
+
+def test_copies_in_other_folders_hand_over_too(app, tmp_path):
+    first = SingleInstance(tmp_path / "Downloads", tmp_path)
+    second = SingleInstance(tmp_path / "Desktop", tmp_path)
+    assert first.hand_over([]) == "first"
+    got = []
+    first.listen(got.append)
+    result = []
+    sender = threading.Thread(target=lambda: result.append(second.hand_over(["--quick"])))
+    sender.start()
+    until(lambda: got and result)
+    sender.join()
+    assert got == [["--quick"]] and result == ["sent"]
+    first.close()
+
+
+def test_an_older_version_of_the_same_copy_hands_over(app, tmp_path):
+    new = SingleInstance(tmp_path / "data", tmp_path)
+    assert new.hand_over([]) == "first"
+    got = []
+    new.listen(got.append)
+    old = SingleInstance(tmp_path / "data", tmp_path / "elsewhere")
+    old._name = new._legacy  # what versions up to 2.3.1 use
+    result = []
+    sender = threading.Thread(target=lambda: result.append(old.hand_over(["C:/x"])))
+    sender.start()
+    until(lambda: got and result)
+    sender.join()
+    assert got == [["C:/x"]] and result == ["sent"]
+    new.close()
+
+
+def test_an_open_older_version_is_found(monkeypatch, tmp_path):
+    from clearscan import inventory
+    from clearscan.ui import single
+
+    files = {1: r"C:\a\ClearScan-2.0.1.exe", 2: r"C:\b\ClearScan.old", 3: r"C:\c\ClearScan.exe",
+             4: r"C:\d\other.exe"}
+    versions = {files[1]: ("ClearScan", (2, 0, 1, 0)), files[2]: ("ClearScan", (2, 3, 1, 0)),
+                files[3]: ("ClearScan", (2, 3, 2, 0)), files[4]: ("Other", (2, 1, 0, 0))}
+    monkeypatch.setattr(single.paths, "IS_WINDOWS", True)
+    monkeypatch.setattr(inventory, "_process_ids", lambda: list(files))
+    monkeypatch.setattr(inventory, "_image_path", lambda pid: files[pid])
+    monkeypatch.setattr(single, "file_version", lambda f: versions[f])
+    assert single.older_copy(Path(files[2]), wait=0) == ("2.0.1", files[1])
+    del files[1]
+    assert single.older_copy(Path(files[2]), wait=0) is None  # 2.3.2 and later share the name
+    assert single.older_copy(None, wait=0) == ("2.3.1", files[2])
 
 
 def test_daily_update(window, monkeypatch):
