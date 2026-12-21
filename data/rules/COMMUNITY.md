@@ -5,7 +5,7 @@
 - Source: [YARA Forge](https://github.com/YARAHQ/yara-forge), package `core`
 - Release: 20261213, packaged 2026-12-13
 - SHA-256 of `yara-forge-rules-core.zip`: `798f55f48546b5ee37d05b5b848ac875260d4aabb245b4b1f02976df52f337a2`
-- Rules: 4629 shipped (plus 3 helper rules), out of 5089 in the package
+- Rules: 4628 shipped (plus 3 helper rules), out of 5089 in the package
 
 Changes made here: some rules were left out, and a `rule_set` line was added to each rule. Author, reference and licence lines are unchanged, and the full licence texts are in the comments inside the file (open it with any gzip tool).
 
@@ -17,7 +17,7 @@ Changes made here: some rules were left out, and a `rule_set` line was added to 
 | [ESET](https://github.com/eset/malware-ioc) | BSD 2-Clause | 56 |
 | [FireEye-RT](https://github.com/mandiant/red_team_tool_countermeasures/) | BSD 2-Clause | 143 |
 | [GCTI](https://github.com/chronicle/GCTI) | Apache 2.0 | 89 |
-| [Malpedia](https://github.com/malpedia/signator-rules/) | CC BY-SA 4.0 | 1621 |
+| [Malpedia](https://github.com/malpedia/signator-rules/) | CC BY-SA 4.0 | 1620 |
 | [Trellix ARC](https://github.com/advanced-threat-research/Yara-Rules/) | Apache 2.0 | 50 |
 | [Telekom Security](https://github.com/telekom-security/malware_analysis/) | MIT | 5 |
 | [Volexity](https://github.com/volexity/threat-intel) | BSD 2-Clause | 144 |
@@ -39,7 +39,7 @@ Changes made here: some rules were left out, and a `rule_set` line was added to 
 ## Left out
 
 - licence: 417
-- false alarm: 40
+- false alarm: 41
 
 No licence that allows passing the rules on:
 
@@ -94,6 +94,7 @@ Aimed at ordinary software (reasons are in the tool):
 - `DITEKSHEN_INDICATOR_TOOL_HFS_Webserver`
 - `DITEKSHEN_INDICATOR_TOOL_Ngrok`
 - `DITEKSHEN_INDICATOR_TOOL_Ngrokgo`
+- `MALPEDIA_Win_Yokai_Auto`
 - `SEKOIA_Tool_Cheat_Engine`
 - `SEKOIA_Tool_Nping_Strings`
 - `SEKOIA_Tool_Nssm_Strings`

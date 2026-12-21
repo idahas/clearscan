@@ -31,6 +31,10 @@ class FeedError(Exception):
 
 
 class HashDatabase:
+    """Two tables, because a hash can come from several places and must survive when only one of
+    them withdraws it: `hashes` is what was added for good, `listed` is what replace() manages.
+    Versions before 2.3 do not know `listed` and leave it alone."""
+
     def __init__(self, path: Path, starter_csv: Path | None = None):
         self._lock = threading.Lock()
         self.problem = ""
@@ -50,28 +54,82 @@ class HashDatabase:
             "CREATE TABLE IF NOT EXISTS hashes"
             "(sha256 BLOB PRIMARY KEY, name TEXT NOT NULL, source TEXT NOT NULL) WITHOUT ROWID"
         )
+        self._db.execute(
+            "CREATE TABLE IF NOT EXISTS listed(sha256 BLOB NOT NULL, name TEXT NOT NULL, "
+            "source TEXT NOT NULL, PRIMARY KEY (sha256, source)) WITHOUT ROWID"
+        )
         self._db.commit()
         if starter_csv is not None:
-            self.add(parse_feed(starter_csv.read_bytes()), "starter")
+            self.replace(parse_feed(starter_csv.read_bytes()), "starter")
 
     def add(self, entries: Iterable[tuple[str, str]], source: str) -> int:
         """Add hashes and return how many were new."""
-        rows = ((bytes.fromhex(h), name, source) for h, name in entries if h != EMPTY_FILE)
+        added = 0
         with self._lock, self._db:
-            before = self._db.total_changes
-            self._db.executemany("INSERT OR IGNORE INTO hashes VALUES (?, ?, ?)", rows)
-            return self._db.total_changes - before
+            for sha256, name in entries:
+                if sha256 != EMPTY_FILE:
+                    key = bytes.fromhex(sha256)
+                    added += self._name(key) is None
+                    self._db.execute(
+                        "INSERT OR IGNORE INTO hashes VALUES (?, ?, ?)", (key, name, source)
+                    )
+        return added
+
+    def replace(self, entries: Iterable[tuple[str, str]], source: str) -> int:
+        """Make these the only hashes of that source, all at once or not at all. Hashes that also
+        come from another source stay. Returns how many were not known before."""
+        # In order, which is many times faster to store, and prepared before lookups have to wait.
+        rows = sorted({bytes.fromhex(h): name for h, name in entries if h != EMPTY_FILE}.items())
+        with self._lock, self._db:
+            stored = "SELECT sha256, name FROM listed WHERE source = ? ORDER BY sha256"
+            unchanged = self._db.execute(stored, (source,)).fetchall() == rows
+            if unchanged and not self._number("SELECT COUNT(*) FROM hashes WHERE source = ?", source):
+                return 0  # the usual case at every start, which then works on a full disk too
+            self._db.execute("BEGIN IMMEDIATE")
+            self._db.execute(
+                "CREATE TEMP TABLE incoming(sha256 BLOB PRIMARY KEY, name TEXT) WITHOUT ROWID"
+            )
+            self._db.executemany("INSERT INTO incoming VALUES (?, ?)", rows)
+            added = self._number(
+                "SELECT COUNT(*) FROM incoming AS i"
+                " WHERE NOT EXISTS (SELECT 1 FROM hashes WHERE sha256 = i.sha256)"
+                " AND NOT EXISTS (SELECT 1 FROM listed WHERE sha256 = i.sha256)"
+            )
+            self._db.execute("DELETE FROM hashes WHERE source = ?", (source,))
+            self._db.execute("DELETE FROM listed WHERE source = ?", (source,))
+            self._db.execute("INSERT INTO listed SELECT sha256, name, ? FROM incoming", (source,))
+            self._db.execute("DROP TABLE incoming")
+        return added
+
+    def _name(self, key: bytes) -> str | None:
+        row = self._db.execute(
+            "SELECT name FROM hashes WHERE sha256 = ?1"
+            " UNION ALL SELECT name FROM listed WHERE sha256 = ?1 LIMIT 1",
+            (key,),
+        ).fetchone()
+        return row[0] if row else None
+
+    def _number(self, query: str, *values: str) -> int:
+        return self._db.execute(query, values).fetchone()[0]
 
     def lookup(self, sha256: str) -> str | None:
         with self._lock:
-            row = self._db.execute(
-                "SELECT name FROM hashes WHERE sha256 = ?", (bytes.fromhex(sha256),)
-            ).fetchone()
-        return row[0] if row else None
+            return self._name(bytes.fromhex(sha256))
 
     def count(self) -> int:
         with self._lock:
-            return self._db.execute("SELECT COUNT(*) FROM hashes").fetchone()[0]
+            return self._number("SELECT COUNT(*) FROM hashes") + self._number(
+                "SELECT COUNT(DISTINCT sha256) FROM listed AS l"
+                " WHERE NOT EXISTS (SELECT 1 FROM hashes WHERE sha256 = l.sha256)"
+            )
+
+    def count_of(self, source: str) -> int:
+        with self._lock:
+            return self._number(
+                "SELECT COUNT(*) FROM (SELECT sha256 FROM hashes WHERE source = ?1"
+                " UNION SELECT sha256 FROM listed WHERE source = ?1)",
+                source,
+            )
 
     def close(self) -> None:
         with self._lock:

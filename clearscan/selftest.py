@@ -29,7 +29,7 @@ def run(report: Path) -> int:
     try:
         with tempfile.TemporaryDirectory(prefix="clearscan-selftest-") as temp:
             os.environ["CLEARSCAN_DATA"] = str(Path(temp) / "state")
-            from . import drives, inventory, paths, signatures, testfiles, updater
+            from . import cleanup, drives, inventory, lists, paths, signatures, testfiles, updater
             from .app import Engine
 
             engine = Engine()
@@ -67,6 +67,11 @@ def run(report: Path) -> int:
                       or not paths.IS_WINDOWS)
                 check("startup and running programs are listed",
                       bool(inventory.running_programs()) or not paths.IS_WINDOWS)
+                # A list of nothing would mean that looking does not work in this build.
+                own = cleanup.find([sys.executable]).get(sys.executable)
+                check("running programs are matched to their files",
+                      bool(own and own.programs) or not paths.IS_WINDOWS)
+                check("the built-in lists have a number", lists.shipped_number() > 2026000000)
                 check("external drives can be recognised",
                       not paths.IS_WINDOWS or drives.can_look())
                 check("quarantine", not engine.quarantine(first).failed

@@ -10,16 +10,19 @@ files_in_command() does that part and gets everything it needs as arguments, so 
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import ntpath
 import os
 import re
 import stat
 import struct
 import subprocess
+import tempfile
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from ctypes import wintypes
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
+from urllib.parse import unquote
 from xml.etree import ElementTree
 
 from . import paths
@@ -43,24 +46,42 @@ class Entry:
     command: str
     where: str
     folder: str = ""  # working folder, if the entry has one
+    # How to find the entry again, for cleanup.py. The first text says what the others are:
+    # "registry", hive, view, key, value name; "shortcut", path, SHA-256; "file", path;
+    # "task", full name, number of actions, SHA-256. Empty for what ClearScan never changes.
+    place: tuple[str, ...] = field(default=(), compare=False)
 
 
 def startup_items() -> list[Item]:
     if not paths.IS_WINDOWS:
         return []
-    env = {name.upper(): value for name, value in os.environ.items()}
-    search = _search_folders(env)
-    is_file = lru_cache(maxsize=None)(_is_file)
-    found = []
+    files_of = file_finder(_is_file)
+    return _merge((path, entry.where) for entry in startup_entries() for path in files_of(entry))
+
+
+def startup_entries() -> Iterator[Entry]:
     for source in (_run_keys, _startup_folders, _winlogon, _services, _debuggers, _tasks):
-        for entry in _until_error(source):
-            folders = [_expand(entry.folder, env), *search] if entry.folder else search
-            try:
-                files = files_in_command(entry.command, env, is_file, folders)
-            except (OSError, ValueError):
-                continue  # one odd entry must not hide the others
-            found += [(path, entry.where) for path in files]
-    return _merge(found)
+        yield from _until_error(source)
+
+
+def environment() -> dict[str, str]:
+    return {name.upper(): value for name, value in os.environ.items()}
+
+
+def file_finder(is_file: Callable[[str], bool]) -> Callable[[Entry], list[str]]:
+    """Looks up the files of one entry after another. Remembers what is_file said."""
+    env = environment()
+    search = _search_folders(env)
+    is_file = lru_cache(maxsize=None)(is_file)
+
+    def files_of(entry: Entry) -> list[str]:
+        folders = [_expand(entry.folder, env), *search] if entry.folder else search
+        try:
+            return files_in_command(entry.command, env, is_file, folders)
+        except (OSError, ValueError):
+            return []  # one odd entry must not hide the others
+
+    return files_of
 
 
 def running_programs() -> list[Item]:
@@ -83,13 +104,17 @@ def _merge(found: Iterable[tuple[str, str]]) -> list[Item]:
     reasons: dict[str, tuple[str, list[str]]] = {}
     for path, where in found:
         if path not in real:
-            # The scanner does not follow links, so give it the file they lead to.
-            target = os.path.realpath(path)
-            real[path] = target[4:] if target.startswith("\\\\?\\") else target
+            real[path] = real_path(path)
         _, wheres = reasons.setdefault(paths.norm(real[path]), (real[path], []))
         if where not in wheres:
             wheres.append(where)
     return [Item(path, _join(wheres)) for path, wheres in reasons.values()]
+
+
+def real_path(path: str) -> str:
+    """The scanner does not follow links, so give it the file they lead to."""
+    target = os.path.realpath(path)
+    return target[4:] if target.startswith("\\\\?\\") else target
 
 
 def _join(wheres: list[str], limit: int = 3) -> str:
@@ -109,7 +134,7 @@ HOSTS = re.compile(
     re.IGNORECASE,
 )
 VARIABLE = re.compile(r"%([^%]+)%|\$env:(\w+)|\$\{env:([^}]+)\}", re.IGNORECASE)
-DRIVE = re.compile(r"(?<![A-Za-z])[A-Za-z]:[\\/]")
+DRIVE = re.compile(r"(?:(?<![A-Za-z])|(?<=/[ckCK]))[A-Za-z]:[\\/]")  # also cmd /cC:\x.exe
 ENDS = re.compile(r"[\s\"',;&|()<>=]|$")  # where a file name may end
 ADDED = (".exe", ".com", ".bat", ".cmd", ".dll")  # endings people leave out
 
@@ -229,12 +254,23 @@ NT_VERSION = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"
 SERVICES = "SYSTEM\\CurrentControlSet\\Services"
 USER, MACHINE = "HKEY_CURRENT_USER", "HKEY_LOCAL_MACHINE"
 VIEWS = (0x0100, 0x0200)  # the 64-bit and the 32-bit half of the registry
+RUN_KEYS = tuple(f"{CURRENT_VERSION}\\{n}" for n in ("Run", "RunOnce", "Policies\\Explorer\\Run"))
+BASE = ""  # the tests put a throw-away key of the current user here, to stay off the real ones
+
+
+def open_key(hive: str, key: str, view: int, access: int = 0x20019, create: bool = False):
+    """The only way to the registry for this module and cleanup.py. 0x20019 is KEY_READ."""
+    root = getattr(winreg, hive)
+    if BASE:
+        root = winreg.HKEY_CURRENT_USER
+        key = f"{BASE}{hive}{'' if hive == USER else view}\\{key}"
+    return (winreg.CreateKeyEx if create else winreg.OpenKey)(root, key, 0, access | view)
 
 
 def _values(hive: str, key: str, view: int = VIEWS[0]) -> list[tuple[str, object]]:
     values = []
     try:
-        with winreg.OpenKey(getattr(winreg, hive), key, 0, winreg.KEY_READ | view) as handle:
+        with open_key(hive, key, view) as handle:
             while True:
                 name, value, _ = winreg.EnumValue(handle, len(values))
                 values.append((name, value))
@@ -245,7 +281,7 @@ def _values(hive: str, key: str, view: int = VIEWS[0]) -> list[tuple[str, object
 def _subkeys(hive: str, key: str, view: int = VIEWS[0]) -> list[str]:
     names = []
     try:
-        with winreg.OpenKey(getattr(winreg, hive), key, 0, winreg.KEY_READ | view) as handle:
+        with open_key(hive, key, view) as handle:
             while True:
                 names.append(winreg.EnumKey(handle, len(names)))
     except OSError:
@@ -260,11 +296,13 @@ def _texts(hive: str, key: str, view: int = VIEWS[0]) -> dict[str, str]:
 def _run_keys() -> Iterator[Entry]:
     for hive in (USER, MACHINE):
         for view in VIEWS:
-            for name in ("Run", "RunOnce", "Policies\\Explorer\\Run"):
-                where = f"Starts with Windows (registry: {name.rpartition('\\')[2]})"
-                for _, value in _values(hive, f"{CURRENT_VERSION}\\{name}", view):
+            for key in RUN_KEYS:
+                where = f"Starts with Windows (registry: {key.rpartition('\\')[2]})"
+                for name, value in _values(hive, key, view):
                     if isinstance(value, str):
-                        yield Entry(value.lstrip("!*"), where)  # RunOnce option marks
+                        place = ("registry", hive, str(view), key, name)
+                        # without the RunOnce option marks
+                        yield Entry(value.lstrip("!*"), where, place=place)
 
 
 def _winlogon() -> Iterator[Entry]:
@@ -309,9 +347,13 @@ def _services() -> Iterator[Entry]:
 # ---------------------------------------------------------------- startup folders
 
 
-def _startup_folders() -> Iterator[Entry]:
-    where = "Starts with Windows (Startup folder)"
-    env = {name.upper(): value for name, value in os.environ.items()}
+IN_STARTUP_FOLDER = "Starts with Windows (Startup folder)"
+
+
+def startup_dirs() -> list[str]:
+    """The Startup folder of this user and the one for all users."""
+    env = environment()
+    found = []
     usual = "Microsoft\\Windows\\Start Menu\\Programs\\Startup"
     for hive, value, fallback in (
         (USER, "startup", f"%APPDATA%\\{usual}"),
@@ -319,25 +361,55 @@ def _startup_folders() -> Iterator[Entry]:
     ):
         # The registry decides which folder Windows really uses.
         chosen = _texts(hive, f"{CURRENT_VERSION}\\Explorer\\User Shell Folders").get(value)
-        folder = _expand(chosen or fallback, env)
+        found.append(paths.absolute(_expand(chosen or fallback, env)))
+    return found
+
+
+def _startup_files() -> Iterator[str]:
+    for folder in startup_dirs():
         try:
             names = os.listdir(folder)
         except OSError:
             continue
-        for name in names:
-            path = os.path.join(folder, name)
-            if name.lower() == "desktop.ini":
+        yield from (os.path.join(folder, n) for n in names if n.lower() != "desktop.ini")
+
+
+def _read_start(path: str) -> tuple[bytes, tuple[str, ...]]:
+    """A small file from a Startup folder, and its place for Entry."""
+    with open(path, "rb") as file:
+        data = file.read(1024 * 1024)
+    return data, ("shortcut", path, hashlib.sha256(data).hexdigest())
+
+
+def _startup_folders() -> Iterator[Entry]:
+    for path in _startup_files():
+        yield Entry(f'"{path}"', IN_STARTUP_FOLDER, place=("file", path))
+        if path.lower().endswith(".lnk"):
+            try:
+                data, place = _read_start(path)
+                target, arguments, start_in = read_shortcut(data)
+            except (OSError, ValueError):
                 continue
-            yield Entry(f'"{path}"', where)
-            if name.lower().endswith(".lnk"):
-                try:
-                    with open(path, "rb") as file:
-                        target, arguments, start_in = read_shortcut(file.read(1024 * 1024))
-                except (OSError, ValueError):
-                    continue
-                if target.startswith("."):  # only known relative to the shortcut itself
-                    target = os.path.join(folder, target)
-                yield Entry(f'"{target}" {arguments}', where, start_in)
+            if target.startswith("."):  # only known relative to the shortcut itself
+                target = os.path.join(os.path.dirname(path), target)
+            yield Entry(f'"{target}" {arguments}', IN_STARTUP_FOLDER, start_in, place)
+
+
+def internet_shortcuts() -> Iterator[Entry]:
+    """.url files in the Startup folders that open a file on this computer, not a web page.
+    Only for cleanup.py; startup_items() does not look into them."""
+    for path in _startup_files():
+        if not path.lower().endswith(".url"):
+            continue
+        try:
+            data, place = _read_start(path)
+        except OSError:
+            continue
+        wide = data.startswith(b"\xff\xfe")
+        text = data.decode("utf-16" if wide else "mbcs", "replace")
+        if address := re.search(r"(?im)^\s*URL\s*=\s*\"?(?:file:/*)?([a-z][:|][^\r\n\"]+)", text):
+            target = unquote(address[1]).strip().replace("|", ":", 1)
+            yield Entry(f'"{target}"', IN_STARTUP_FOLDER, place=place)
 
 
 def read_shortcut(data: bytes) -> tuple[str, str, str]:
@@ -400,11 +472,44 @@ def _tasks() -> Iterator[Entry]:
     yield from read_tasks(_task_list())
 
 
+def system_program(name: str) -> str:
+    folder = ctypes.create_unicode_buffer(260)
+    ctypes.windll.kernel32.GetSystemDirectoryW(folder, len(folder))
+    return os.path.join(folder.value, name)
+
+
+def exact_task_list() -> str:
+    """Every scheduled task this user may see, as XML, or "" if Windows does not say.
+
+    schtasks writes in the character set of its console, and the usual one turns a Polish l
+    into a plain l without a word. So the console is switched to UTF-8 first, which only a
+    program inside it can do. The command line is fixed and names every program in full.
+    """
+    cmd, chcp, schtasks = map(system_program, ("cmd.exe", "chcp.com", "schtasks.exe"))
+    # Into a file: after a timeout, a pipe would stay open as long as schtasks hangs.
+    with tempfile.TemporaryFile() as output:
+        try:
+            subprocess.run(
+                f'"{cmd}" /d /s /c ""{chcp}" 65001 >nul & "{schtasks}" /query /xml ONE"',
+                stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=subprocess.DEVNULL,
+                timeout=20,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            output.seek(0)
+            text = output.read().decode("utf-8")
+        except (OSError, ValueError):
+            return ""
+    # Through a pipe or into a file, every line end gets one carriage return too many.
+    return re.sub(r"\r+\n", "\n", text) if "<Task" in text else ""
+
+
 def _task_list() -> str:
-    """Every scheduled task this user may see, as XML. The task files themselves are locked."""
-    program = os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32\\schtasks.exe")
+    if text := exact_task_list():
+        return text
     result = subprocess.run(
-        [program, "/query", "/xml", "ONE"],
+        [system_program("schtasks.exe"), "/query", "/xml", "ONE"],
         stdin=subprocess.DEVNULL,
         capture_output=True,
         timeout=20,
@@ -413,20 +518,30 @@ def _task_list() -> str:
     return result.stdout.decode("oem", "replace")
 
 
-def read_tasks(xml: str) -> Iterator[Entry]:
+def task_definitions(xml: str) -> list[tuple[str, str]]:
+    """Full name and XML of every task in a list."""
     # Taken apart by hand, so that one damaged task does not hide the rest. It also means a
     # document type, the only place where XML can pull in other files, never reaches the parser.
-    for name, task in re.findall(r"<!-- (\\[^\r\n]*) -->\s*(<Task\b.*?</Task>)", xml, re.DOTALL):
+    return re.findall(r"<!-- (\\[^\r\n]*) -->\s*(<Task\b.*?</Task>)", xml, re.DOTALL)
+
+
+def task_digest(definition: str) -> str:
+    return hashlib.sha256(definition.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def read_tasks(xml: str) -> Iterator[Entry]:
+    for name, task in task_definitions(xml):
         where = f"Scheduled task {name.rpartition('\\')[2]}"
         try:
             root = ElementTree.fromstring(task)
         except ElementTree.ParseError:
             continue
+        place = ("task", name, str(len(root.findall("{*}Actions/*"))), task_digest(task))
         for action in root.iterfind("{*}Actions/{*}Exec"):
             command = action.findtext("{*}Command", "").strip().strip('"')
             arguments = action.findtext("{*}Arguments", "")
             folder = action.findtext("{*}WorkingDirectory", "").strip().strip('"')
-            yield Entry(f'"{command}" {arguments}', where, folder)
+            yield Entry(f'"{command}" {arguments}', where, folder, place)
         for class_id in root.iterfind("{*}Actions/{*}ComHandler/{*}ClassId"):
             for command in _component_files((class_id.text or "").strip()):
                 yield Entry(command, where)
