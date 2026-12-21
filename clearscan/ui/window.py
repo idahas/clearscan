@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLineEdit,
     QMainWindow,
@@ -27,6 +28,7 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
+    QScrollArea,
     QStackedWidget,
     QSystemTrayIcon,
     QTableWidgetItem,
@@ -305,6 +307,9 @@ class RiskCell(QTableWidgetItem):
         return super().data(role)
 
 
+DETAIL_HEIGHT = 170  # most of a threat's description; more scrolls
+
+
 class ResultsPage(Page):
     def __init__(self, window: MainWindow):
         super().__init__("Results")
@@ -340,8 +345,21 @@ class ResultsPage(Page):
         self.detail_path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.open_folder = button("Show in folder", self._open_folder, "quiet")
         self.ignore = button("Not a threat, ignore this file", self._ignore, "quiet")
-        for widget in (self.detail_title, self.detail_text, self.detail_path):
-            self.detail.body.addWidget(widget)
+        self.detail.body.addWidget(self.detail_title)
+        words = QWidget()
+        words.setObjectName("detailWords")
+        inner = QVBoxLayout(words)
+        inner.setContentsMargins(0, 0, 0, 0)
+        inner.addWidget(self.detail_text)
+        inner.addWidget(self.detail_path)
+        self.detail_scroll = QScrollArea()  # long descriptions scroll instead of pushing out the rest
+        self.detail_scroll.setWidget(words)
+        self.detail_scroll.setWidgetResizable(True)
+        self.detail_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.detail_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.detail_scroll.setStyleSheet("QScrollArea, #detailWords { background: transparent; }")
+        self.detail_words = words
+        self.detail.body.addWidget(self.detail_scroll)
         self.detail.body.addLayout(row(self.open_folder, self.ignore, None))
         area.addWidget(self.detail)
 
@@ -461,6 +479,10 @@ class ResultsPage(Page):
             if threat.where:
                 lines.insert(1, threat.where)
             self.detail_path.setText("\n".join(lines))
+            # As tall as the text, up to a limit, and fixed, so that a new look moves nothing.
+            width = max(self.detail_scroll.viewport().width(), 300)
+            needed = self.detail_words.layout().heightForWidth(width)
+            self.detail_scroll.setFixedHeight(min(max(needed, 40), DETAIL_HEIGHT))
 
     def _open_folder(self) -> None:
         if threat := self._current():

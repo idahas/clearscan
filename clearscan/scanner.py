@@ -103,6 +103,9 @@ def _never() -> bool:
     return False
 
 
+MAX_SHOWN = 3  # rules described for one file
+
+
 @dataclass(frozen=True)
 class Finding:
     """What was wrong with one file, or with one part of an archive."""
@@ -268,6 +271,11 @@ class Detector:
             titles.append(hit.title)
             reasons.append(hit.description)
             matched.append(f"Rule: {hit.rule}")
+        if len(finding.hits) > MAX_SHOWN:  # a file can match hundreds of rules; say so in a line
+            shown = reasons[: len(reasons) - len(finding.hits) + MAX_SHOWN]
+            reasons = shown + [f"It also matches {len(finding.hits) - MAX_SHOWN} more patterns."]
+            more = len(matched) - (len(matched) - len(finding.hits) + MAX_SHOWN)
+            matched = matched[: len(matched) - more] + [f"and {more} more rules"]
         if finding.inside:
             reasons.append(
                 f"Found inside this file: {paths.shown(finding.inside)}. Removing it removes the whole file."
@@ -295,6 +303,7 @@ class ScanJob:
     targets: list[str]
     skip_folders: Iterable[str] = field(default_factory=paths.own_folders)
     origins: dict[str, str] = field(default_factory=dict)  # norm(path) -> how it starts
+    own_file: Callable[[str], bool] = lambda path: False  # ClearScan's own, unchanged data
 
     def __post_init__(self) -> None:
         self._skip = tuple(self.skip_folders)
@@ -382,7 +391,7 @@ class ScanJob:
         for root in roots:
             if os.path.isdir(paths.io_path(root)):
                 pending.append(root)
-            elif not self._skipped(root):
+            elif not self._skipped(root) and not self.own_file(root):
                 yield root
         while pending and not self._cancel.is_set():
             folder = pending.pop()
@@ -401,7 +410,7 @@ class ScanJob:
                             path = os.path.join(folder, entry.name)
                             if entry.is_dir(follow_symlinks=False):
                                 pending.append(path)
-                            else:
+                            elif not self.own_file(path):
                                 yield path
                         except OSError:
                             self._count("unreadable")

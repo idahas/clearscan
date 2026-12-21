@@ -463,3 +463,48 @@ def test_result_that_arrives_after_closing_is_dropped(window):
     assert ui.online_pool().waitForDone(5000)
     QTest.qWait(50)
     assert not late
+
+
+def test_only_clearscans_own_unchanged_files_are_left_out(window, tmp_path):
+    import hashlib
+    from types import SimpleNamespace
+
+    from clearscan.lists import Part
+
+    engine, bad = window.engine, testfiles.FILES["4 sample ransom note.txt"][0]
+    folder = engine.data / "lists"
+    folder.mkdir(exist_ok=True)
+    rules = folder / "rules-0123.txt"
+    rules.write_bytes(bad)  # full of malware patterns, like the real rules
+    part = Part("rules-0123.txt", len(bad), hashlib.sha256(bad).hexdigest())
+    engine.lists = SimpleNamespace(hashes=part, rules=part)
+    assert engine.check_new_file(str(rules)) is None
+    (engine.data / "scan_history.log").write_bytes(bad)
+    assert engine.check_new_file(str(engine.data / "scan_history.log")) is None
+    planted = [engine.data / "note.txt", folder / "note.txt", engine.data / "quarantine" / "note.txt"]
+    for file in planted:
+        file.write_bytes(bad)
+        assert engine.check_new_file(str(file)), file
+    info = engine.data / "quarantine" / "x.json"
+    assert not engine.own_file(str(info))
+    info.with_suffix(".vault").write_bytes(b"sealed")
+    assert engine.own_file(str(info))
+    rules.write_bytes(bad + b" ")  # replaced by something else
+    assert engine.check_new_file(str(rules))
+    window.start_scan("Custom Scan", [str(engine.data)])
+    until(lambda: window.job is None)
+    found = {Path(t.path).name for t in window.found}
+    assert found == {"note.txt", "rules-0123.txt"} and len(window.found) == 4
+
+
+def test_a_file_matching_many_rules_is_described_briefly(window):
+    from clearscan.rules import RuleHit
+    from clearscan.scanner import MAX_SHOWN, Detector, Finding, Progress
+
+    hits = [RuleHit(f"R{i}", f"t{i}", "word " * 60, "High") for i in range(40)]
+    threat = Detector._threat("x", "0" * 64, 1, Finding(None, hits))
+    assert threat.explanation.endswith(f"It also matches {40 - MAX_SHOWN} more patterns.")
+    assert threat.matched.endswith(f"and {40 - MAX_SHOWN} more rules") and "R5" not in threat.matched
+    window.results.show_result("Test", Progress(finished=True, threats=1), [threat])
+    window.results.table.setCurrentCell(0, 0)
+    assert window.results.detail_scroll.height() <= ui.DETAIL_HEIGHT

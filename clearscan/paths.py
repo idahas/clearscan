@@ -197,8 +197,9 @@ def is_protected(path: str) -> bool:
 
 
 def own_folders() -> list[str]:
-    """ClearScan's own rules and vault would otherwise look suspicious to itself."""
-    folders = [norm(data_dir()), norm(resource_dir() / "data")]
+    """The built-in rules, which would look suspicious to ClearScan itself. ClearScan_Data is
+    scanned like any folder, apart from the files that Engine.own_file() recognises."""
+    folders = [norm(resource_dir() / "data")]
     bundled = getattr(sys, "_MEIPASS", None)
     if bundled:
         folders += [norm(bundled), norm(os.path.realpath(bundled))]

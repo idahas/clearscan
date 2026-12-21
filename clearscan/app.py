@@ -114,7 +114,7 @@ class Engine:
         """afresh: check every file, also those that were found clean before."""
         self.history.write("SCAN STARTED", f"{label}: {', '.join(targets)}")
         detector = Detector(self.hashes, self.rules, self.whitelist) if afresh else self.detector
-        return ScanJob(detector, targets)
+        return ScanJob(detector, targets, own_file=self.own_file)
 
     def new_startup_scan(self, label: str) -> ScanJob:
         """Check the programs that start with Windows and the ones running now."""
@@ -126,10 +126,37 @@ class Engine:
             if item.where not in origins.setdefault(key, item.where):
                 origins[key] += f", {item.where}"
         self.history.write("SCAN STARTED", f"{label}: {len(files)} programs")
-        return ScanJob(self.detector, list(files.values()), origins=origins)
+        return ScanJob(self.detector, list(files.values()), origins=origins, own_file=self.own_file)
+
+    # Written by ClearScan, never started, and some name malware: they would be false alarms.
+    _OWN_NAMES = (
+        "hashes.db", "checked_files.db", "scan_history.log", "settings.json", "whitelist.json",
+    )
+
+    def own_file(self, path: str) -> bool:
+        """Whether this is one of ClearScan's own data files, exactly as ClearScan made it. Anything
+        else in ClearScan_Data, such as a file someone put there, is checked like any file."""
+        here, data = Path(paths.norm(path)), Path(paths.norm(self.data))
+        if here.parent == data:
+            name = here.name
+            for own in self._OWN_NAMES:
+                if name == own or name in (f"{own}-wal", f"{own}-shm", f"{own}-journal"):
+                    return True
+            return False
+        if here.parent == data / "quarantine":  # about a quarantined file, next to it
+            return here.suffix in (".json", ".startup") and here.with_suffix(".vault").exists()
+        if here.parent == data / "rules":  # the user's own rules
+            return here.suffix in (".yar", ".yara")
+        if here.parent == data / "lists" and (current := self.lists):
+            for part in (current.hashes, current.rules):
+                if here.name == part.file.lower():
+                    return lists.matches(Path(path), part)  # changed lists are checked
+        return False
 
     def check_new_file(self, path: str) -> Threat | None:
         """Check one file that just arrived. Called from the folder watcher's thread."""
+        if self.own_file(path) or self.whitelist.ignores_path(path):
+            return None
         try:
             _, threat = self.detector.examine(path)
         except OSError:

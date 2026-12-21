@@ -139,6 +139,10 @@ def _matching(file: Path, part: Part) -> bytes | None:
     return raw if hashlib.sha256(raw).hexdigest() == part.sha256 else None
 
 
+def matches(file: Path, part: Part) -> bool:
+    return _matching(file, part) is not None
+
+
 def _write(file: Path, raw: bytes) -> None:
     """In one step, so that a file is never there half."""
     partial = file.with_name(file.name + ".part")
